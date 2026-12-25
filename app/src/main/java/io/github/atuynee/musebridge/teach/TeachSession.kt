@@ -20,7 +20,9 @@ import io.github.atuynee.musebridge.engine.ConditionTracker
 import io.github.atuynee.musebridge.engine.Instruction
 import io.github.atuynee.musebridge.engine.NRect
 import io.github.atuynee.musebridge.engine.Polygon
+import io.github.atuynee.musebridge.engine.RecordedTexts
 import io.github.atuynee.musebridge.engine.Step
+import io.github.atuynee.musebridge.engine.TextNode
 import io.github.atuynee.musebridge.engine.WaitCondition
 import io.github.atuynee.musebridge.engine.WaitStatus
 import io.github.atuynee.musebridge.storyboard.BitmapUtil
@@ -29,7 +31,7 @@ import io.github.atuynee.musebridge.storyboard.StoryboardStore
 /**
  * Teach mode. A transparent full-screen accessibility overlay captures the user's tap / swipe /
  * hold, records context (crop around the touch, nearest accessibility text, frame before and
- * after), then makes itself untouchable and replays the same gesture to the app underneath.
+ * after, bounded screen texts before and after — never password fields), then makes itself untouchable and replays the same gesture to the app underneath.
  * Each input becomes a storyboard step with pre/post conditions; the observed time until the
  * screen settles is stored to learn wait bounds.
  */
@@ -133,7 +135,10 @@ class TeachSession(
         // Only allowlisted apps are recorded (privacy model); elsewhere the touch is just passed on.
         val pkg = svc.foregroundPackage()
         val record = settings.isPackageAllowed(pkg, svc.packageName)
-        val nearText = if (record) svc.rootInActiveWindow?.let { TreeSerializer.nearestText(it, first.x.toInt(), first.y.toInt(), w, h) } else null
+        val root = if (record) svc.rootInActiveWindow else null
+        val nearText = root?.let { TreeSerializer.nearestText(it, first.x.toInt(), first.y.toInt(), w, h) }
+        // Screen texts before the step, for offline text checks in replay (password fields are skipped).
+        val beforeTexts = root?.let { TreeSerializer.textNodes(it, w, h) } ?: emptyList()
         val before = lastFrame
         refreshPanel(if (record) "Recording ${instruction.label}… passing it to the app (wait for \"Saved\")."
         else "'$pkg' is not on the allowlist: passing the touch on, NOT recording.")
@@ -162,19 +167,28 @@ class TeachSession(
                 }, 700)
                 return@stroke
             }
-            waitForSettle(dispatchedAt) { after, settleMs ->
+            waitForSettle(dispatchedAt) { after, settleMs, afterTexts ->
                 if (active) setTouchable(capturing)
-                saveStep(instruction, gesture, nearText, before, after, settleMs, w, h)
+                // After-texts only while still inside an allowlisted app (privacy model).
+                val allowedNow = settings.isPackageAllowed(svc.foregroundPackage(), svc.packageName)
+                val texts = RecordedTexts.capture(beforeTexts, if (allowedNow) afterTexts else null)
+                saveStep(instruction, gesture, nearText, before, after, settleMs, w, h, texts)
                 lastFrame = after ?: lastFrame
                 busy = false
             }
         }
     }
 
-    /** Waits until the screen is stable (screenshots) or a short fixed fallback without them. */
-    private fun waitForSettle(start: Long, cb: (Bitmap?, Long?) -> Unit) {
+    /**
+     * Waits until the screen is stable (screenshots) or a short fixed fallback without them.
+     * Reports the last frame, the settle time and the accessibility texts seen at that point.
+     */
+    private fun waitForSettle(start: Long, cb: (Bitmap?, Long?, List<TextNode>?) -> Unit) {
         if (!ScreenGrabber.supported) {
-            main.postDelayed({ cb(null, null) }, 700)
+            main.postDelayed({
+                val (w, h) = svc.screenSize()
+                cb(null, null, svc.rootInActiveWindow?.let { TreeSerializer.textNodes(it, w, h) })
+            }, 700)
             return
         }
         val tracker = ConditionTracker(listOf(WaitCondition.FrameStable(stableMs = 400, maxDiff = 0.015)), start, 6000)
@@ -185,9 +199,9 @@ class TeachSession(
                     done()
                     if (snap.bitmap != null) latest = snap.bitmap
                     when (tracker.update(obs)) {
-                        WaitStatus.SATISFIED -> cb(latest, System.currentTimeMillis() - start)
+                        WaitStatus.SATISFIED -> cb(latest, System.currentTimeMillis() - start, snap.texts)
                         WaitStatus.WAITING -> main.postDelayed({ poll() }, 50)
-                        else -> cb(latest, null)
+                        else -> cb(latest, null, snap.texts)
                     }
                 }
             }
@@ -197,7 +211,7 @@ class TeachSession(
 
     private fun saveStep(
         instruction: Instruction, gesture: Action, text: String?,
-        before: Bitmap?, after: Bitmap?, settleMs: Long?, w: Int, h: Int
+        before: Bitmap?, after: Bitmap?, settleMs: Long?, w: Int, h: Int, texts: RecordedTexts
     ) {
         val id = StoryboardStore.newStepId()
         val (cx, cy) = when (gesture) {
@@ -232,6 +246,7 @@ class TeachSession(
             cropFile = crop,
             frameFile = frame,
             afterFile = afterName,
+            recordedTexts = texts,
             createdAtMs = System.currentTimeMillis()
         )
         store.addStep(storyboardId, step, "teach: ${step.name}")

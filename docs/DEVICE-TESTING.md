@@ -101,10 +101,15 @@ All of these are on the dashboard under **Setup checklist**.
 - [ ] In a non-allowlisted app the touch passes through and nothing is recorded.
 - [ ] **Stop teach mode** → the new graph has three steps with crops, nearest text and learned settle times; it opens in the sandbox.
 - [ ] Step-by-step over the taught graph reproduces the three gestures in the same places.
+- [ ] Each taught step card shows `recorded texts: N before · M after` and a **Recorded texts (N / M)** button listing them. Teach once on a screen with a password field: its contents must not appear in the list (the field itself is skipped).
+- [ ] **▶ Replay over recording** on the taught graph: each step prints `texts: PASS / FAIL / PARTIAL` with ✓ ✗ ? per text condition, and the step card shows `replay texts: …` in green/red. **Edit** a taught step's expected text to something not on that screen and set risk *risky*: replay must show `FAIL` with `✗ risky: expected text … on screen` and verdict CANDIDATE. Undo, replay again: the previous result returns.
+- [ ] Open a storyboard made before this version (or a keyframe-marked one): cards say `recorded texts: none (…)` and replay prints `texts: NOT CHECKED (old recording …)`. It still replays as before.
 
 ## 8. Preview sandbox: shadow mode, edits, history
 
 - [ ] **◎ Shadow mode (live, taps nothing)** → press CHECK SCREEN on matching and non-matching screens. It draws a marker where it *would* act and never taps.
+- [ ] Shadow mode on an imported ColorMatch mode (e.g. a package with a colour-only step): CHECK SCREEN outlines the colour step's search area with `colour matched` / `colour NOT matched` and the pixel percentage, draws its planned tap point, and the panel lists `colour matched · x% of frame (need ≥ y%)`. Point the screen at a non-matching state: the outline turns orange and nothing is tapped. A mode with neither keyframe images nor colour steps reports "No step has a keyframe image or a colour (ColorMatch) condition yet."
+- [ ] Backup → Replace restore of a taught storyboard keeps its recorded texts (cards still show the counts). A share export of it, re-imported, shows `recorded texts: none`.
 - [ ] **Edit** a step (threshold, instruction, text), **Re-mark region**, reorder with ▲ ▼; then **↶ Undo** and **Version history** show and revert the edits.
 - [ ] With the daemon connected, **Send correction** reaches the agent side, and a `patch …` from the daemon console appears as a new version.
 

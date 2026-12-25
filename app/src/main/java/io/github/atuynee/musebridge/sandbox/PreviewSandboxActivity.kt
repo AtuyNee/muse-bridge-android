@@ -15,10 +15,13 @@ import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.engine.Instruction
 import io.github.atuynee.musebridge.engine.Msg
 import io.github.atuynee.musebridge.engine.PatchOp
+import io.github.atuynee.musebridge.engine.ReplayTextCheck
 import io.github.atuynee.musebridge.engine.RiskTier
 import io.github.atuynee.musebridge.engine.SimilarityEngine
 import io.github.atuynee.musebridge.engine.Step
 import io.github.atuynee.musebridge.engine.StoryboardGraph
+import io.github.atuynee.musebridge.engine.Template
+import io.github.atuynee.musebridge.engine.TextNode
 import io.github.atuynee.musebridge.engine.r4
 import io.github.atuynee.musebridge.storyboard.BitmapUtil
 import io.github.atuynee.musebridge.storyboard.KeyframeEditorActivity
@@ -43,6 +46,8 @@ class PreviewSandboxActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var shownVersion = -1
     private val outLines = ArrayDeque<String>()
+    /** Text-check results of the last replay per step id (shown on the step cards; not persisted). */
+    private val textReports = mutableMapOf<String, ReplayTextCheck.Report>()
     private val hubListener: () -> Unit = { onHubChanged() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,11 +96,11 @@ class PreviewSandboxActivity : Activity() {
 
         val modes = Flat.panel(col, "Run modes")
         modes.addView(Flat.button(this, "▶ Replay over recording", Flat.Kind.PRIMARY) { replay() })
-        modes.addView(Flat.caption(this, "Scores each step against its own recorded frames. Offline, nothing on screen is touched."))
+        modes.addView(Flat.caption(this, "Scores each step against its own recorded frames and checks text conditions (and the risky-step text rule) against the texts teach mode recorded. Steps without recorded texts are marked NOT CHECKED. Offline, nothing on screen is touched."))
         modes.addView(Flat.button(this, "◎ Shadow mode (live, taps nothing)") {
             ShadowMode.start(this, id) { appendOut(it) }
         })
-        modes.addView(Flat.caption(this, "Floating CHECK button over the real app; draws where it would tap."))
+        modes.addView(Flat.caption(this, "Floating CHECK button over the real app; draws where it would tap. Colour (ColorMatch) steps show their search area, matched / not matched and the pixel fraction."))
         modes.addView(Flat.button(this, "⏭ Step-by-step (live, approve each)") {
             StepByStep(this, id) { appendOut(it) }.start()
         })
@@ -220,6 +225,10 @@ class PreviewSandboxActivity : Activity() {
                 s.lastScore >= SimilarityEngine.CANDIDATE_FLOOR -> Flat.WARN
                 else -> Flat.RED
             }))
+        textReports[s.id]?.let { r ->
+            info.addView(Flat.label(this, "replay texts: ${r.verdict()}", mono = true, sizeSp = 12f,
+                color = when (r.passed) { true -> Flat.OK_GREEN; false -> Flat.RED; null -> Flat.INK }))
+        }
         top.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(top)
 
@@ -227,6 +236,9 @@ class PreviewSandboxActivity : Activity() {
             append("region ${s.region.describe()} (${s.polygon.size}-pt polygon)\n")
             append("captured: crop=${s.cropFile ?: "-"} frame=${s.frameFile ?: "-"} after=${s.afterFile ?: "-"}\n")
             append("text: ${s.text ?: "-"}\n")
+            val rec = s.recordedTexts
+            append("recorded texts: " + (if (rec == null) "none (older or non-teach step; text checked only live)"
+                else "${rec.before.size} before · ${rec.after?.size?.toString() ?: "no"} after") + "\n")
             append("action: ${s.plannedAction()?.describe() ?: "(none — observe only)"}\n")
             append("pre: ${if (s.pre.isEmpty()) "-" else s.pre.joinToString("; ") { it.describe() }}\n")
             append("post: ${if (s.post.isEmpty()) "-" else s.post.joinToString("; ") { it.describe() }}")
@@ -242,6 +254,16 @@ class PreviewSandboxActivity : Activity() {
             }
         }
         card.addView(Flat.label(this, details, mono = true, sizeSp = 11f))
+        s.recordedTexts?.let { rec ->
+            card.addView(Flat.button(this, "Recorded texts (${rec.before.size} / ${rec.after?.size ?: 0})") {
+                fun list(l: List<TextNode>?) = l?.joinToString("\n") { "• ${it.text}" }?.ifEmpty { "(none)" } ?: "(not recorded)"
+                AlertDialog.Builder(this).setTitle("Recorded texts · ${s.name}")
+                    .setMessage("Before the step:\n${list(rec.before)}\n\nAfter it settled:\n${list(rec.after)}\n\n" +
+                        "Capped at ${io.github.atuynee.musebridge.engine.RecordedTexts.MAX_COUNT} texts × " +
+                        "${io.github.atuynee.musebridge.engine.RecordedTexts.MAX_LEN} chars; password fields are never recorded.")
+                    .setPositiveButton("Close", null).show()
+            })
+        }
         card.addView(Flat.row(this,
             Flat.button(this, "▲") { if (i > 0) patch(listOf(PatchOp.Move(s.id, i - 1)), "move ${s.name} up") },
             Flat.button(this, "▼") { if (i < g.steps.size - 1) patch(listOf(PatchOp.Move(s.id, i + 1)), "move ${s.name} down") },
@@ -365,41 +387,58 @@ class PreviewSandboxActivity : Activity() {
         Thread {
             val lines = mutableListOf<String>()
             val scores = mutableMapOf<String, Double>()
+            val reports = mutableMapOf<String, ReplayTextCheck.Report>()
             g.steps.forEachIndexed { i, s ->
-                val tpl = store.template(id, s)?.copy(text = null) // recordings carry no live text
+                // With recorded texts the text part is scored like a live run; older recordings
+                // carry none, so their text is dropped and only checked live.
+                val rec = s.recordedTexts
+                fun withText(t: Template, texts: List<TextNode>?) = if (texts == null) t.copy(text = null) else t
+                val tpl = store.template(id, s)
                 val frame = store.loadBitmap(id, s.frameFile)
                 if (tpl == null || frame == null) {
-                    lines.add("#${i + 1} ${s.name}: no image data (text-only step) — action ${s.plannedAction()?.describe() ?: "none"}")
+                    val tr = ReplayTextCheck.evaluate(s)
+                    reports[s.id] = tr
+                    lines.add("#${i + 1} ${s.name}: no image data (text-only step) — action ${s.plannedAction()?.describe() ?: "none"}" + textLines(tr))
                     return@forEachIndexed
                 }
                 val raster = BitmapUtil.toRaster(frame, 192)
-                val m = SandboxLogic.engine.match(tpl, raster)
-                val d = SandboxLogic.engine.decide(m, if (s.risk == RiskTier.RISKY) RiskTier.NORMAL else s.risk, s.threshold)
+                val m = SandboxLogic.engine.match(withText(tpl, rec?.before), raster, rec?.before ?: emptyList())
+                val d = SandboxLogic.engine.decide(m, if (s.risk == RiskTier.RISKY && rec == null) RiskTier.NORMAL else s.risk, s.threshold)
                 scores[s.id] = m.score
                 val a = SandboxLogic.liveAction(s, m)
                 var line = "#${i + 1} ${s.name}: ${m.summary()} → ${d.verdict}" + (a?.let { " · would ${it.describe()}" } ?: "")
-                if (s.risk == RiskTier.RISKY) line += " (risky: live run also requires matching text)"
+                if (s.risk == RiskTier.RISKY && rec == null) line += " (risky: no recorded texts, live run also requires matching text)"
                 store.loadBitmap(id, s.afterFile)?.let { after ->
-                    val ma = SandboxLogic.engine.match(tpl, BitmapUtil.toRaster(after, 192))
+                    val afterTexts = rec?.after
+                    val ar = BitmapUtil.toRaster(after, 192)
+                    val ma = SandboxLogic.engine.match(withText(tpl, afterTexts), ar, afterTexts ?: emptyList())
                     line += "\n    after action: own keyframe %.2f (%s)".format(ma.score, if (ma.score < m.score - 0.1) "screen changed" else "still similar")
                     // Follow the graph (branching/imported modes), not list order.
                     val next = g.successors(s.id).firstOrNull()?.let { g.step(it) }
-                    val nextTpl = next?.let { store.template(id, it)?.copy(text = null) }
+                    val nextTpl = next?.let { store.template(id, it)?.let { t -> withText(t, afterTexts) } }
                     if (next != null && nextTpl != null) {
-                        val mn = SandboxLogic.engine.match(nextTpl, BitmapUtil.toRaster(after, 192))
+                        val mn = SandboxLogic.engine.match(nextTpl, ar, afterTexts ?: emptyList())
                         line += "\n    next step '${next.name}' visible after: %.2f".format(mn.score)
                     }
                 }
-                lines.add(line)
+                val tr = ReplayTextCheck.evaluate(s, m)
+                reports[s.id] = tr
+                lines.add(line + textLines(tr))
             }
             store.recordScores(id, scores)
             main.post {
+                textReports.clear()
+                textReports.putAll(reports)
                 lines.forEach { appendOut(it) }
                 appendOut("replay done.")
                 refreshGraph(true)
             }
         }.start()
     }
+
+    /** Replay output for a step's text checks (indented, one line per condition). */
+    private fun textLines(r: ReplayTextCheck.Report): String =
+        "\n    texts: ${r.verdict()}" + r.items.joinToString("") { "\n      ${ReplayTextCheck.describe(it)}" }
 
     private fun appendOut(s: String) {
         outLines.addLast(s)

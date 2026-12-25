@@ -72,7 +72,8 @@ graph.json              the storyboard graph (steps, conditions, links), sanitiz
 templates/<crop>.png    template crops referenced by steps
 ```
 
-Export removes the recorded full frames, "after" frames, scores, the version history, the install
+Export removes the recorded full frames, "after" frames, the screen texts teach mode recorded
+(`recorded_texts`; backups keep them), scores, the version history, the install
 source notes and (optional, *Strip captured texts*) all captured on-screen text, text conditions,
 input-text values and step names that quote captured text (renamed to "Step N (instruction)"). Learned transition timings are kept (they are just durations). Tokens,
 host settings and the allowlist are never part of a share package. The export preview lists every

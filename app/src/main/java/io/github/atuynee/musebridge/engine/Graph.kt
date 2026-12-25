@@ -45,7 +45,9 @@ data class Step(
     /** Optional search area (normalized): the keyframe may be found anywhere inside it (imported packages). */
     val roi: NRect? = null,
     /** Free note shown in the sandbox, e.g. "UNSUPPORTED: recognition Custom" for imported nodes. */
-    val note: String? = null
+    val note: String? = null,
+    /** Accessibility texts teach mode saw before/after the step (null: not recorded, e.g. older storyboards). */
+    val recordedTexts: RecordedTexts? = null
 ) {
     val region: NRect get() = Polygon.bounds(polygon)
 
@@ -61,7 +63,8 @@ data class Step(
         Instruction.WAIT_APPEAR, Instruction.WAIT_DISAPPEAR, Instruction.NEVER_TAP, Instruction.ASK_USER -> null
     }
 
-    fun toJson(): Map<String, Any?> = linkedMapOf(
+    /** `recorded_texts` is written only when present, so older steps serialize exactly as before. */
+    fun toJson(): Map<String, Any?> = linkedMapOf<String, Any?>(
         "id" to id,
         "name" to name,
         "instruction" to instruction.wire,
@@ -79,7 +82,7 @@ data class Step(
         "created_ms" to createdAtMs,
         "roi" to roi?.toJson(),
         "note" to note
-    )
+    ).also { m -> recordedTexts?.let { m["recorded_texts"] = it.toJson() } }
 
     companion object {
         fun fromJson(o: JObj): Step = Step(
@@ -99,7 +102,8 @@ data class Step(
             lastScore = o.numOrNull("last_score"),
             createdAtMs = o.long("created_ms", 0),
             roi = NRect.fromJson(o["roi"]),
-            note = o.strOrNull("note")
+            note = o.strOrNull("note"),
+            recordedTexts = RecordedTexts.fromJson(o["recorded_texts"])
         )
 
         /** Sensible default pre/post conditions for an instruction. */

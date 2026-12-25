@@ -190,3 +190,47 @@ class ShadowMarker(ctx: Context, private val xPx: Float, private val yPx: Float,
         }
     }
 }
+
+/** Outlined search area + label (shadow mode, ColorMatch steps). Never touchable. */
+class ShadowRegion(
+    ctx: Context,
+    private val l: Float, private val t: Float, private val r: Float, private val b: Float,
+    private val label: String, private val matched: Boolean
+) : View(ctx) {
+    private val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = Flat.dp(ctx, 3).toFloat()
+        color = if (matched) Flat.PINK else Flat.WARN
+    }
+    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = Flat.dp(ctx, 1).toFloat()
+        color = Flat.INK
+    }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Flat.INK
+        textSize = Flat.dp(ctx, 12).toFloat()
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+    private val labelBg = Paint().apply { color = Color.WHITE }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawRect(l, t, r, b, frame)
+        canvas.drawRect(l - 3, t - 3, r + 3, b + 3, ink)
+        val tw = text.measureText(label)
+        val tx = l.coerceIn(8f, (width - tw - 8f).coerceAtLeast(8f))
+        val ty = if (t - text.textSize - 8 > 0) t - 8 else (b + text.textSize + 8).coerceAtMost(height - 8f)
+        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 6, labelBg)
+        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 6, ink)
+        canvas.drawText(label, tx, ty, text)
+    }
+
+    companion object {
+        fun flash(svc: MuseAccessibilityService, l: Float, t: Float, r: Float, b: Float, label: String, matched: Boolean, ms: Long = 3000) {
+            val v = ShadowRegion(svc, l, t, r, b, label, matched)
+            if (svc.overlays.add(v, OverlayHost.fullScreenParams(touchable = false))) {
+                Handler(Looper.getMainLooper()).postDelayed({ svc.overlays.remove(v) }, ms)
+            }
+        }
+    }
+}
