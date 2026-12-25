@@ -65,6 +65,8 @@ object Protocol {
             "run_mode" -> Msg.RunMode(o.str("id"), o.str("storyboard").also { require(it.isNotEmpty()) { "run_mode needs storyboard" } },
                 o.int("max_steps", 200).coerceIn(1, 2000))
             "stop_mode" -> Msg.StopMode(o.str("id"))
+            "screenshot" -> Msg.Screenshot(o.str("id").also { require(it.isNotEmpty()) { "screenshot needs id" } },
+                DaemonScreenshot.clampWidth(o.int("max_width", DaemonScreenshot.DEFAULT_WIDTH)))
             // phone → daemon
             "hello" -> Msg.Hello(o.str("device"), o.str("app_version"), o.str("proof"), o.int("protocol", VERSION), o.strList("capabilities"))
             "state" -> Msg.State(o.str("id"), o.str("package"), o.obj("tree"), o.bool("paused", false), o.bool("allowed", true), o.strOrNull("note"))
@@ -73,12 +75,15 @@ object Protocol {
             "affirm_result" -> Msg.AffirmResult(o.str("id"), o.intOrNull("choice"), o.strOrNull("label"), o.str("status"), o.str("detail"))
             "graph_patch_result" -> Msg.GraphPatchResult(o.str("id"), o.str("status"), o.int("version", 0), o.str("detail"))
             "pong" -> Msg.Pong(o.str("id"))
-            "status" -> Msg.Status(o.bool("paused", false), o.bool("accessibility", false), o.bool("overlay", false), o.int("allowlist", 0), o.bool("screenshots", false))
+            "status" -> Msg.Status(o.bool("paused", false), o.bool("accessibility", false), o.bool("overlay", false), o.int("allowlist", 0), o.bool("screenshots", false),
+                o.bool("daemon_screenshots", false))
             "error" -> Msg.Error(o.str("code"), o.str("detail"))
             "install_result" -> Msg.InstallResult(o.str("id"), o.str("status"), o.strOrNull("package"), o.strOrNull("version"),
                 o.objList("storyboards"), o.strList("report"), o.str("detail"))
             "modes" -> Msg.Modes(o.str("id"), o.objList("modes"))
             "run_result" -> Msg.RunResult(o.str("id"), o.str("storyboard"), o.str("status"), o.int("steps", 0), o.str("detail"))
+            "screenshot_result" -> Msg.ScreenshotResult(o.str("id"), o.str("status"), o.str("detail"), o.str("package"),
+                o.strOrNull("format"), o.int("width", 0), o.int("height", 0), o.strOrNull("data_b64"))
             // both directions
             "chat" -> Msg.Chat(o.str("id"), o.str("text"), o.str("from", "agent"), o.obj("context"))
             else -> throw IllegalArgumentException("unknown message type '$t'")
@@ -159,6 +164,11 @@ sealed class Msg {
         override val type = "stop_mode"
         override fun body() = mapOf("id" to id)
     }
+    /** One downscaled screenshot on demand; refused unless every gate in [DaemonScreenshot] holds. */
+    data class Screenshot(val id: String, val maxWidth: Int = DaemonScreenshot.DEFAULT_WIDTH) : Msg() {
+        override val type = "screenshot"
+        override fun body() = mapOf("id" to id, "max_width" to maxWidth)
+    }
 
     // ---- phone → daemon ----
     data class Hello(val device: String, val appVersion: String, val proof: String, val protocol: Int = Protocol.VERSION, val capabilities: List<String> = emptyList()) : Msg() {
@@ -189,9 +199,12 @@ sealed class Msg {
         override val type = "pong"
         override fun body() = mapOf("id" to id)
     }
-    data class Status(val paused: Boolean, val accessibility: Boolean, val overlay: Boolean, val allowlist: Int, val screenshots: Boolean) : Msg() {
+    /** [screenshots]: the device can capture (storyboard vision); [daemonScreenshots]: the user allows the daemon `screenshot` command. */
+    data class Status(val paused: Boolean, val accessibility: Boolean, val overlay: Boolean, val allowlist: Int, val screenshots: Boolean,
+                      val daemonScreenshots: Boolean = false) : Msg() {
         override val type = "status"
-        override fun body() = mapOf("paused" to paused, "accessibility" to accessibility, "overlay" to overlay, "allowlist" to allowlist, "screenshots" to screenshots)
+        override fun body() = mapOf("paused" to paused, "accessibility" to accessibility, "overlay" to overlay, "allowlist" to allowlist,
+            "screenshots" to screenshots, "daemon_screenshots" to daemonScreenshots)
     }
     data class Error(val code: String, val detail: String) : Msg() {
         override val type = "error"
@@ -213,6 +226,18 @@ sealed class Msg {
     data class RunResult(val id: String, val storyboard: String, val status: String, val steps: Int, val detail: String) : Msg() {
         override val type = "run_result"
         override fun body() = mapOf("id" to id, "storyboard" to storyboard, "status" to status, "steps" to steps, "detail" to detail)
+    }
+    /**
+     * Answer to [Screenshot]. [status] is `ok` (with [format] `jpeg` and base64 [dataB64]),
+     * `refused` ([detail] says which gate) or `failed`; [dataB64] is null unless `ok`.
+     */
+    data class ScreenshotResult(
+        val id: String, val status: String, val detail: String, val pkg: String = "",
+        val format: String? = null, val width: Int = 0, val height: Int = 0, val dataB64: String? = null
+    ) : Msg() {
+        override val type = "screenshot_result"
+        override fun body() = mapOf("id" to id, "status" to status, "detail" to detail, "package" to pkg,
+            "format" to format, "width" to width, "height" to height, "data_b64" to dataB64)
     }
 
     // ---- both directions ----

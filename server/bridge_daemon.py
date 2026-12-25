@@ -134,6 +134,29 @@ def wait_for(cond: dict, timeout_ms: int = 5000) -> dict:
     return {"do": "wait", "until": cond, "timeout_ms": int(timeout_ms)}
 
 
+def keyframe_cond(graph: str, step: str, gone: bool = False, score: Optional[float] = None) -> dict:
+    """Keyframe condition for a daemon wait: the storyboard (graph) and step whose stored keyframe
+    the phone matches. visible: score >= min_score (default 0.65); gone: score < max_score (0.40)."""
+    if not graph or not step:
+        raise ValueError("keyframe condition needs a storyboard (graph) id and a step id")
+    if score is not None and not 0.0 <= float(score) <= 1.0:
+        raise ValueError(f"score must be within 0..1 (got {score})")
+    if gone:
+        return {"cond": "keyframe_gone", "graph": graph, "step": step,
+                "max_score": 0.40 if score is None else float(score)}
+    return {"cond": "keyframe_visible", "graph": graph, "step": step,
+            "min_score": 0.65 if score is None else float(score)}
+
+
+def _keyframe_spec(value: str, gone: bool) -> dict:
+    """GRAPH/STEP[@SCORE] -> keyframe condition."""
+    ref, _, score = value.partition("@")
+    graph, sep, step = ref.partition("/")
+    if not sep:
+        raise ValueError("keyframe spec is GRAPH/STEP[@SCORE]")
+    return keyframe_cond(graph.strip(), step.strip(), gone, float(score) if score.strip() else None)
+
+
 def plan(actions: Iterable[dict], ttl_ms: int = 10_000, plan_id: Optional[str] = None) -> dict:
     return {"id": plan_id or next_id("p"), "ttl_ms": int(ttl_ms), "actions": list(actions)}
 
@@ -218,11 +241,45 @@ def stop_mode_msg() -> dict:
     return {"type": "stop_mode", "id": next_id("r")}
 
 
+SCREENSHOT_MIN_WIDTH, SCREENSHOT_MAX_WIDTH, SCREENSHOT_DEFAULT_WIDTH = 160, 720, 540
+
+
+def screenshot_msg(max_width: int = SCREENSHOT_DEFAULT_WIDTH) -> dict:
+    """Ask for one downscaled JPEG. The phone refuses unless the user enabled 'Allow daemon
+    screenshots' and every safety gate holds; at most one per second."""
+    w = max(SCREENSHOT_MIN_WIDTH, min(int(max_width), SCREENSHOT_MAX_WIDTH))
+    return {"type": "screenshot", "id": next_id("x"), "max_width": w}
+
+
+def screenshot_bytes(result: dict) -> bytes:
+    """JPEG bytes from an 'ok' screenshot_result; ValueError with the phone's reason otherwise."""
+    if result.get("status") != "ok":
+        raise ValueError(f"screenshot {result.get('status', '?')}: {result.get('detail', '')}")
+    if result.get("format") != "jpeg":
+        raise ValueError(f"unexpected screenshot format {result.get('format')!r}")
+    try:
+        data = base64.b64decode(result.get("data_b64") or "", validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"bad screenshot data: {exc}") from None
+    if not data.startswith(b"\xff\xd8"):
+        raise ValueError("screenshot data is not a JPEG")
+    return data
+
+
+def save_screenshot(result: dict, path: str) -> int:
+    """Write an 'ok' screenshot_result to path; returns the number of bytes written."""
+    data = screenshot_bytes(result)
+    with open(os.path.expanduser(path), "wb") as fh:
+        fh.write(data)
+    return len(data)
+
+
 def parse_action_spec(spec: str) -> dict:
     """Parse a compact action spec used by the CLI.
 
     tap:X,Y  swipe:X1,Y1,X2,Y2[,MS]  hold:X,Y[,MS]  back  home  text:STRING  taptext:STRING
     wait:text:STRING[,MS]  wait:gone:STRING[,MS]  wait:stable[,MS]  wait:loading[,MS]
+    wait:keyframe:GRAPH/STEP[@MIN_SCORE][,MS]  wait:kfgone:GRAPH/STEP[@MAX_SCORE][,MS]
     """
     spec = spec.strip()
     kind, _, arg = spec.partition(":")
@@ -265,7 +322,10 @@ def parse_action_spec(spec: str) -> dict:
             return wait_for({"cond": "text_visible", "text": value}, timeout)
         if what == "gone":
             return wait_for({"cond": "text_gone", "text": value}, timeout)
-        raise ValueError("wait:text:S | wait:gone:S | wait:stable | wait:loading")
+        if what in ("keyframe", "kfgone"):
+            return wait_for(_keyframe_spec(value, gone=what == "kfgone"), timeout)
+        raise ValueError("wait:text:S | wait:gone:S | wait:stable | wait:loading | "
+                         "wait:keyframe:GRAPH/STEP[@MIN] | wait:kfgone:GRAPH/STEP[@MAX]")
     raise ValueError(f"unknown action spec '{spec}'")
 
 
@@ -525,6 +585,19 @@ class BridgeDaemon:
             return None
         return self.wait_for("run_result", timeout, lambda m: m.get("id") == msg["id"])
 
+    def screenshot(self, max_width: int = SCREENSHOT_DEFAULT_WIDTH, timeout: float = 15.0) -> Optional[dict]:
+        """Request one screenshot; returns the screenshot_result (status ok/refused/failed) or None."""
+        msg = screenshot_msg(max_width)
+        if not self.send(msg):
+            return None
+        return self.wait_for("screenshot_result", timeout, lambda m: m.get("id") == msg["id"])
+
+    def wait_keyframe(self, graph: str, step: str, gone: bool = False, score: Optional[float] = None,
+                      timeout_ms: int = 5000) -> Optional[dict]:
+        """Run a one-action plan that waits for a storyboard step's keyframe; returns action_result."""
+        p = plan([wait_for(keyframe_cond(graph, step, gone, score), timeout_ms)], ttl_ms=max(10_000, int(timeout_ms) + 5_000))
+        return self.run_plan(p, timeout=timeout_ms / 1000 + 15)
+
 
 # --------------------------------------------------------------------------------------------
 # Pretty printing
@@ -575,6 +648,12 @@ HELP = """commands (coordinates are normalized 0..1):
   modes                      list storyboards / installed modes on the phone
   run STORYBOARD [--max N]   run an installed mode (user confirms on the phone)
   stopmode                   stop the running mode
+  screenshot [FILE] [--width N]
+                             save one downscaled JPEG (default screenshot-<id>.jpg, width 540, max 720);
+                             the user must enable "Allow daemon screenshots" on the phone first
+  waitkf STORYBOARD STEP [--gone] [--score S] [--timeout MS]
+                             wait until a storyboard step's keyframe is visible (score >= S, default 0.65)
+                             or gone (score < S, default 0.40); also as plan spec wait:keyframe:SB/STEP@0.8,MS
   pause | resume | stop      pause automation / resume / stop the bridge on the phone
   ping | log | help | quit"""
 
@@ -665,6 +744,25 @@ class Console:
             return run_mode_msg(rest[0], max_steps)
         if cmd == "stopmode":
             return stop_mode_msg()
+        if cmd == "screenshot":
+            _path, width = _screenshot_args(rest)
+            return screenshot_msg(width)
+        if cmd == "waitkf":
+            gone = "--gone" in rest
+            rest = [a for a in rest if a != "--gone"]
+            score, timeout = None, 5000
+            if "--score" in rest:
+                i = rest.index("--score")
+                score = float(rest[i + 1])
+                rest = rest[:i] + rest[i + 2:]
+            if "--timeout" in rest:
+                i = rest.index("--timeout")
+                timeout = int(rest[i + 1])
+                rest = rest[:i] + rest[i + 2:]
+            if len(rest) != 2:
+                raise ValueError("waitkf STORYBOARD STEP [--gone] [--score S] [--timeout MS]")
+            return action_msg(plan([wait_for(keyframe_cond(rest[0], rest[1], gone, score), timeout)],
+                                   ttl_ms=max(10_000, timeout + 5_000)))
         if cmd == "pause":
             return {"type": "pause", "reason": " ".join(rest) or "daemon"}
         if cmd == "resume":
@@ -713,9 +811,38 @@ class Console:
                 self.out(f"package={st.get('package')} allowed={st.get('allowed')} paused={st.get('paused')} {st.get('note') or ''}")
                 self.out("\n".join(tree_lines(st.get("tree", {}).get("root") if st.get("tree") else None)))
             return True
+        if cmd == "screenshot" and self.daemon:
+            path, _width = _screenshot_args(shlex.split(stripped)[1:])
+            path = path or f"screenshot-{msg['id']}.jpg"
+            if not self.daemon.send(msg):
+                self.out("NOT sent (phone not connected): screenshot")
+                return True
+            res = self.daemon.wait_for("screenshot_result", 15.0, lambda m: m.get("id") == msg["id"])
+            if res is None:
+                self.out("no screenshot_result (timed out)")
+                return True
+            try:
+                n = save_screenshot(res, path)
+            except (ValueError, OSError) as exc:
+                self.out(f"no screenshot: {exc}")
+                return True
+            self.out(f"saved {path} ({res.get('width')}x{res.get('height')}, {n} bytes, {res.get('package')})")
+            return True
         ok = self._send(msg)
         self.out(("sent " if ok else "NOT sent (phone not connected): ") + msg["type"])
         return True
+
+
+def _screenshot_args(rest: list[str]) -> tuple[Optional[str], int]:
+    """screenshot [FILE] [--width N] -> (file or None, width)."""
+    width = SCREENSHOT_DEFAULT_WIDTH
+    if "--width" in rest:
+        i = rest.index("--width")
+        width = int(rest[i + 1])
+        rest = rest[:i] + rest[i + 2:]
+    if len(rest) > 1:
+        raise ValueError("screenshot [FILE] [--width N]")
+    return (rest[0] if rest else None), width
 
 
 def _print_incoming(msg: dict) -> None:
@@ -743,6 +870,10 @@ def _print_incoming(msg: dict) -> None:
             print(f"    {m.get('id')}: {m.get('name')} [{m.get('source')}] {m.get('steps')} steps{extra}{warn}")
     elif t == "run_result":
         print(f"\n[run {msg.get('storyboard')}: {msg.get('status')} after {msg.get('steps')} actions] {msg.get('detail', '')}")
+    elif t == "screenshot_result":
+        # never dump the base64 payload to the terminal
+        print(f"\n[screenshot {msg.get('status')}] {msg.get('width')}x{msg.get('height')} "
+              f"{msg.get('package') or ''} {msg.get('detail', '')}")
     elif t == "event" and msg.get("kind") == "mode_progress":
         d = msg.get("data") or {}
         print(f"\n[mode progress] {json.dumps(d, ensure_ascii=False)}")

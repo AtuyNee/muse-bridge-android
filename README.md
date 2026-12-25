@@ -50,6 +50,12 @@ a single tap.
   - Installed packages can be opened in the sandbox or uninstalled.
   - Packages are data only: nothing in a package is ever executed. Format and compatibility: [docs/PACKAGES.md](docs/PACKAGES.md).
 - **Emergency stop** (dashboard and notification): pauses, cancels all pending actions, removes overlays, stops the bridge and turns the accessibility service off.
+- **Allow daemon screenshots** (dashboard, Safety panel, **off by default**): lets the agent request one downscaled screenshot at a time over the daemon channel. Details and limits are under *Daemon screenshots* below.
+
+### Daemon screenshots and keyframe waits
+
+- **On-demand screenshot** (`screenshot` → `screenshot_result`): one JPEG, at most 720 px wide (default 540), at most one per second. It is refused unless you turned on *Allow daemon screenshots*, the emergency stop has not been used since you last resumed, automation is not paused, the accessibility service is running, the phone runs Android 11+, the foreground app is allowlisted, and **no password field is in the layout tree**. The gates are checked again after the capture; a frame taken while the screen changed is thrown away. Every request appears in the log. Frames are never streamed.
+- **Keyframe waits in daemon plans:** a daemon `wait` can use `keyframe_visible` / `keyframe_gone` by naming the storyboard (`graph`) and step. The phone matches that step's stored keyframe on live frames exactly like an auto run, honouring `min_score` / `max_score`, the timeout and the plan expiry. An unknown storyboard or step, or a step without a keyframe image, is an error, never a silent pass. Frames are only taken while an allowlisted app is in front.
 
 ### Fast affirmation
 
@@ -117,6 +123,8 @@ chat Hi from the agent
 patch sb123 '[{"op":"set_threshold","step":"s1","value":0.8}]'
 install examples/packages/synthetic-maa-demo.musebridge   # or a URL [SHA256]; user approves in an overlay
 modes | run pkgm4x1z_0 --max 100 | stopmode                 # run needs approval on the phone too
+screenshot shot.jpg --width 540                            # needs "Allow daemon screenshots" on the phone
+waitkf pkgm4x1z_0 s1 --score 0.8 --timeout 8000            # or plan "wait:keyframe:pkgm4x1z_0/s1@0.8,8000;taptext:OK"
 pause | resume | stop
 ```
 
@@ -125,7 +133,8 @@ happens without the user tapping **Install** / **Run** in the affirmation overla
 Daemon installs never add apps to the allowlist.
 
 You can also use the `BridgeDaemon` class from Python: `start()`, `send()`, `request_state()`,
-`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `wait_for()`. Every message is documented in
+`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `screenshot()` (+ `save_screenshot()`),
+`wait_keyframe()`, `wait_for()`. Every message is documented in
 [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Permissions and why
@@ -147,7 +156,8 @@ The app does not request SMS, contacts, location, camera or microphone.
 - **Allowlist:** only apps you allow are serialized for the daemon or automated. An empty list means nothing is allowed. Muse Bridge never automates itself.
 - **Pause:** a global switch. While paused, no actions run and no layout is sent.
 - **Kill switch:** the emergency stop (dashboard or notification) stops everything and turns the accessibility service off. You re-enable it by hand.
-- **Password fields are never read:** for `isPassword` nodes only a `p:1` flag is emitted, and `set_text` never targets them.
+- **Password fields are never read:** for `isPassword` nodes only a `p:1` flag is emitted, and `set_text` never targets them. Daemon screenshots are refused while any password field is in the layout tree.
+- **Daemon screenshots are opt-in:** off by default, switched on only by you on the dashboard, switched off again by the emergency stop, and never restored from a backup.
 - **Token auth:** HMAC-SHA256 challenge–response, so the token never crosses the wire. It is stored in app-private storage that is excluded from Android backup and device transfer. The in-app backup leaves it out unless you opt in with a passphrase.
 - **Expiring plans:** delayed actions are refused instead of being executed late.
 - **Local-first:** storyboards and teach recordings stay on the phone unless you send, share or export something.
@@ -168,8 +178,8 @@ The app does not request SMS, contacts, location, camera or microphone.
 - The auto runner is new and unverified on devices. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.
 - Backups are restored whole-storyboard (merge picks the newer copy per id; it does not merge individual steps). A lost passphrase means the token must be re-paired.
 - Package downloads over `http://` are allowed but flagged as unencrypted. Supply an expected SHA-256 when installing from a URL.
-- Keyframe conditions (`keyframe_visible/gone`) inside daemon `wait` actions are refused. They only work inside storyboard runs.
-- Screenshots are not sent over the daemon channel (layout only), and frames are not streamed.
+- Daemon screenshots are single, on-demand JPEGs (max 720 px wide, one per second, Android 11+ only). Frames are not streamed. Password detection relies on apps marking fields as password fields in accessibility, so a custom-drawn PIN pad or a password shown as plain text is **not** detected. Muse Bridge's own overlays can appear in the image. A very large layout tree (> 2400 nodes) is treated as "might contain a password" and refused.
+- Daemon keyframe waits need the storyboard id and step id, and Android 11+. Like auto runs, they match on a downscaled frame (360 px, scored at 192 px), so very small keyframes may score lower than in the sandbox.
 - Replay uses recorded frames without recorded texts, so risky steps' text requirement is only checked live.
 - Teach mode uses a fixed square region around the touch. Refine it afterwards with "Re-mark region".
 - The UI is English, with Indonesian only for system-visible strings (app name, accessibility description, notification).

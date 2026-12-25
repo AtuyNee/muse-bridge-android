@@ -25,8 +25,14 @@ object Safety {
         ctx.stopService(Intent(ctx, BridgeService::class.java))
     }
 
-    fun setPaused(ctx: Context, paused: Boolean, reason: String) {
-        BridgeSettings(ctx).paused = paused
+    /**
+     * [byUser]: only a resume on the phone itself clears the (persisted) kill switch flag set by
+     * the emergency stop, never a daemon `resume`. The flag gates daemon screenshots.
+     */
+    fun setPaused(ctx: Context, paused: Boolean, reason: String, byUser: Boolean = true) {
+        val s = BridgeSettings(ctx)
+        s.paused = paused
+        if (!paused && byUser) s.killSwitch = false
         if (paused) {
             MuseAccessibilityService.instance?.executor?.cancelAll()
             io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("paused")
@@ -42,7 +48,9 @@ object Safety {
      */
     fun emergencyStop(ctx: Context, reason: String) {
         val s = BridgeSettings(ctx)
+        s.killSwitch = true
         s.paused = true
+        s.daemonScreenshots = false
         AffirmationOverlay.dismiss()
         io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("emergency stop")
         MuseAccessibilityService.instance?.let { svc ->
@@ -72,7 +80,15 @@ object Safety {
             accessibility = MuseAccessibilityService.instance != null,
             overlay = Settings.canDrawOverlays(ctx),
             allowlist = if (s.allowAll) -1 else s.allowlist.size,
-            screenshots = ScreenGrabber.supported && MuseAccessibilityService.instance != null
+            screenshots = ScreenGrabber.supported && MuseAccessibilityService.instance != null,
+            daemonScreenshots = s.daemonScreenshots
         )
+    }
+
+    /** Dashboard toggle "Allow daemon screenshots" (user only; the daemon cannot change it). */
+    fun setDaemonScreenshots(ctx: Context, allowed: Boolean) {
+        BridgeSettings(ctx).daemonScreenshots = allowed
+        BridgeHub.log(if (allowed) "daemon screenshots ALLOWED by the user" else "daemon screenshots off")
+        BridgeHub.send(statusMsg(ctx))
     }
 }

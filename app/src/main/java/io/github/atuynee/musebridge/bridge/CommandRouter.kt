@@ -1,11 +1,15 @@
 package io.github.atuynee.musebridge.bridge
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
+import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.affirm.AffirmationOverlay
+import io.github.atuynee.musebridge.engine.DaemonScreenshot
 import io.github.atuynee.musebridge.engine.Msg
+import io.github.atuynee.musebridge.engine.RateLimiter
 import io.github.atuynee.musebridge.engine.PackageArchive
 import io.github.atuynee.musebridge.engine.PackageUrls
 import io.github.atuynee.musebridge.pkg.PackageInstaller
@@ -49,8 +53,9 @@ class CommandRouter(ctx: Context) {
                 AutoRunner.stopCurrent("daemon stop_mode")
                 BridgeHub.send(Msg.RunResult(msg.id, "", if (had) "stopping" else "idle", 0, if (had) "stop requested" else "no mode running"))
             }
-            is Msg.Pause -> main.post { Safety.setPaused(app, true, "daemon: ${msg.reason}") }
-            is Msg.Resume -> main.post { Safety.setPaused(app, false, "daemon") }
+            is Msg.Screenshot -> main.post { daemonScreenshot(msg) }
+            is Msg.Pause -> main.post { Safety.setPaused(app, true, "daemon: ${msg.reason}", byUser = false) }
+            is Msg.Resume -> main.post { Safety.setPaused(app, false, "daemon", byUser = false) }
             is Msg.Stop -> main.post { Safety.remoteStop(app, msg.reason) }
             is Msg.Challenge, is Msg.HelloOk, is Msg.AuthError -> BridgeHub.log("unexpected ${msg.type} after auth")
             else -> BridgeHub.send(Msg.Error("unsupported", "phone does not accept '${msg.type}'"))
@@ -158,6 +163,64 @@ class CommandRouter(ctx: Context) {
         }
     }
 
+    private fun screenshotGates(svc: MuseAccessibilityService?): DaemonScreenshot.Gates = DaemonScreenshot.Gates(
+        userAllowed = settings.daemonScreenshots,
+        killSwitch = settings.killSwitch,
+        paused = settings.paused,
+        accessibility = svc != null,
+        supported = ScreenGrabber.supported,
+        foregroundAllowed = svc != null && settings.isPackageAllowed(svc.foregroundPackage(), app.packageName),
+        passwordOnScreen = svc == null || svc.passwordFieldOnScreen()
+    )
+
+    /**
+     * Daemon `screenshot`: one downscaled JPEG, only when every gate holds (user toggle, no kill
+     * switch, not paused, accessibility on, Android 11+, allowlisted foreground app, no password
+     * field) and at most once per second. Gates are checked again after the capture, so a screen
+     * that changed in between (other app, password field appeared) is discarded, not sent.
+     */
+    private fun daemonScreenshot(m: Msg.Screenshot) {
+        val svc = MuseAccessibilityService.instance
+        val pkg = svc?.foregroundPackage() ?: ""
+        fun reply(status: String, detail: String) {
+            BridgeHub.log("daemon screenshot ${m.id} → $status $detail")
+            BridgeHub.send(Msg.ScreenshotResult(m.id, status, detail, pkg))
+        }
+        DaemonScreenshot.refusal(screenshotGates(svc), ScreenGrabber.FALLBACK_MESSAGE)?.let { (code, why) ->
+            return reply("refused", "$code: $why")
+        }
+        val now = System.currentTimeMillis()
+        if (!shotLimiter.tryAcquire(now)) {
+            return reply("refused", "rate_limited: at most one daemon screenshot per second (retry in ${shotLimiter.waitMs(now)}ms)")
+        }
+        ScreenGrabber.capture(svc!!) { bmp, err ->
+            if (bmp == null) return@capture reply("failed", err ?: "screenshot failed")
+            val now2 = MuseAccessibilityService.instance
+            val pkg2 = now2?.foregroundPackage() ?: ""
+            val again = DaemonScreenshot.refusal(screenshotGates(now2), ScreenGrabber.FALLBACK_MESSAGE)
+                ?: if (pkg2 != pkg) "changed" to "foreground app changed during capture" else null
+            if (again != null) {
+                bmp.recycle()
+                return@capture reply("refused", "${again.first}: ${again.second} (captured frame discarded)")
+            }
+            thread(name = "mb-daemon-shot") {
+                try {
+                    val (w, h) = DaemonScreenshot.scaledSize(bmp.width, bmp.height, m.maxWidth)
+                    val scaled = if (w == bmp.width) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
+                    val out = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, DaemonScreenshot.JPEG_QUALITY, out)
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    val b64 = java.util.Base64.getEncoder().encodeToString(out.toByteArray())
+                    BridgeHub.log("daemon screenshot ${m.id} sent: ${w}x$h, ${out.size() / 1024} KB of $pkg")
+                    BridgeHub.send(Msg.ScreenshotResult(m.id, "ok", "", pkg, "jpeg", w, h, b64))
+                } catch (e: Exception) {
+                    reply("failed", "encode error: ${e.message}")
+                }
+            }
+        }
+    }
+
     /** Daemon-requested run: always confirmed by the user in the overlay first. */
     private fun runMode(m: Msg.RunMode) {
         val svc = MuseAccessibilityService.instance
@@ -186,5 +249,10 @@ class CommandRouter(ctx: Context) {
             }.start()
         }
         if (!shown) BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "failed", 0, "no overlay available to ask the user"))
+    }
+
+    companion object {
+        /** Shared across router instances (one per bridge service start). */
+        private val shotLimiter = RateLimiter(DaemonScreenshot.MIN_INTERVAL_MS)
     }
 }

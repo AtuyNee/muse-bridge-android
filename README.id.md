@@ -50,6 +50,12 @@ menyetujui aksi dengan satu ketukan.
   - Paket terpasang bisa dibuka di sandbox atau dicopot.
   - Paket hanya berisi data: tidak ada isi paket yang pernah dieksekusi. Format dan kompatibilitas: [docs/PACKAGES.md](docs/PACKAGES.md) (bahasa Inggris).
 - **Emergency stop** (di dasbor dan notifikasi): menjeda, membatalkan semua aksi yang tertunda, menghapus overlay, menghentikan bridge, dan mematikan layanan aksesibilitas.
+- **Allow daemon screenshots** (dasbor, panel Safety, **mati secara bawaan**): mengizinkan agen meminta satu tangkapan layar yang diperkecil setiap kali lewat kanal daemon. Detail dan batasannya ada di *Tangkapan layar daemon* di bawah.
+
+### Tangkapan layar daemon dan wait keyframe
+
+- **Tangkapan layar sesuai permintaan** (`screenshot` → `screenshot_result`): satu JPEG, lebar maksimal 720 px (bawaan 540), paling banyak satu per detik. Permintaan ditolak kecuali Anda menyalakan *Allow daemon screenshots*, emergency stop belum dipakai sejak terakhir Anda melanjutkan otomatisasi, otomatisasi tidak dijeda, layanan aksesibilitas berjalan, ponsel memakai Android 11+, aplikasi di depan ada di allowlist, dan **tidak ada kolom kata sandi di pohon layout**. Semua syarat diperiksa lagi setelah pengambilan; frame yang diambil saat layar berubah dibuang. Setiap permintaan tercatat di log. Frame tidak pernah di-stream.
+- **Wait keyframe dalam rencana daemon:** `wait` dari daemon bisa memakai `keyframe_visible` / `keyframe_gone` dengan menyebut storyboard (`graph`) dan langkahnya. Ponsel mencocokkan keyframe tersimpan milik langkah itu pada frame langsung, sama seperti run otomatis, dengan mematuhi `min_score` / `max_score`, timeout, dan masa berlaku rencana. Storyboard atau langkah yang tidak dikenal, atau langkah tanpa gambar keyframe, menjadi error, tidak pernah lolos diam-diam. Frame hanya diambil saat aplikasi di allowlist ada di depan.
 
 ### Afirmasi cepat
 
@@ -117,6 +123,8 @@ chat Halo dari agen
 patch sb123 '[{"op":"set_threshold","step":"s1","value":0.8}]'
 install examples/packages/synthetic-maa-demo.musebridge   # atau URL [SHA256]; pengguna menyetujui lewat overlay
 modes | run pkgm4x1z_0 --max 100 | stopmode                 # run juga butuh persetujuan di ponsel
+screenshot shot.jpg --width 540                            # butuh "Allow daemon screenshots" di ponsel
+waitkf pkgm4x1z_0 s1 --score 0.8 --timeout 8000            # atau plan "wait:keyframe:pkgm4x1z_0/s1@0.8,8000;taptext:OK"
 pause | resume | stop
 ```
 
@@ -125,7 +133,8 @@ tidak terjadi sebelum pengguna mengetuk **Install** / **Run** di overlay afirmas
 Pemasangan dari daemon tidak pernah menambahkan aplikasi ke allowlist.
 
 Anda juga bisa memakai kelas `BridgeDaemon` dari Python: `start()`, `send()`, `request_state()`,
-`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `wait_for()`. Setiap pesan didokumentasikan di
+`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `screenshot()` (+ `save_screenshot()`),
+`wait_keyframe()`, `wait_for()`. Setiap pesan didokumentasikan di
 [docs/PROTOCOL.md](docs/PROTOCOL.md) (bahasa Inggris).
 
 ## Izin dan alasannya
@@ -147,7 +156,8 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 - **Allowlist:** hanya aplikasi yang Anda izinkan yang diserialisasi untuk daemon atau diotomatisasi. Daftar kosong berarti tidak ada yang diizinkan. Muse Bridge tidak pernah mengotomatisasi dirinya sendiri.
 - **Jeda:** sakelar global. Selama dijeda, tidak ada aksi yang berjalan dan tidak ada layout yang dikirim.
 - **Kill switch:** emergency stop (di dasbor atau notifikasi) menghentikan semuanya dan mematikan layanan aksesibilitas. Anda mengaktifkannya lagi secara manual.
-- **Kolom kata sandi tidak pernah dibaca:** untuk node `isPassword` hanya penanda `p:1` yang dikirim, dan `set_text` tidak pernah menargetkannya.
+- **Kolom kata sandi tidak pernah dibaca:** untuk node `isPassword` hanya penanda `p:1` yang dikirim, dan `set_text` tidak pernah menargetkannya. Tangkapan layar daemon ditolak selama ada kolom kata sandi di pohon layout.
+- **Tangkapan layar daemon bersifat opt-in:** mati secara bawaan, hanya Anda yang bisa menyalakannya di dasbor, dimatikan lagi oleh emergency stop, dan tidak pernah dipulihkan dari backup.
 - **Autentikasi token:** challenge–response HMAC-SHA256, sehingga token tidak pernah melintasi jaringan. Token disimpan di penyimpanan privat aplikasi yang dikecualikan dari backup Android dan transfer perangkat. Backup di dalam aplikasi tidak menyertakannya kecuali Anda memilihnya dengan passphrase.
 - **Rencana yang kedaluwarsa:** aksi yang tertunda ditolak alih-alih dijalankan terlambat.
 - **Lokal lebih dulu:** storyboard dan rekaman teach tetap di ponsel kecuali Anda mengirim, membagikan, atau mengekspornya.
@@ -168,8 +178,8 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 - Runner otomatis masih baru dan belum diverifikasi di perangkat. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.
 - Restore backup bekerja per storyboard utuh: merge memilih salinan yang lebih baru per id dan tidak menggabungkan langkah satu per satu. Jika passphrase hilang, token harus di-pairing ulang.
 - Unduhan paket lewat `http://` diizinkan tetapi ditandai tidak terenkripsi. Sertakan SHA-256 yang diharapkan saat memasang dari URL.
-- Kondisi keyframe (`keyframe_visible/gone`) di dalam aksi `wait` dari daemon ditolak. Kondisi ini hanya berfungsi di dalam run storyboard.
-- Tangkapan layar tidak dikirim lewat kanal daemon (hanya layout), dan frame tidak di-stream.
+- Tangkapan layar daemon berupa JPEG tunggal sesuai permintaan (lebar maks. 720 px, satu per detik, hanya Android 11+). Frame tidak di-stream. Deteksi kata sandi bergantung pada aplikasi yang menandai kolomnya sebagai kolom kata sandi di aksesibilitas, jadi papan PIN yang digambar sendiri atau kata sandi yang tampil sebagai teks biasa **tidak** terdeteksi. Overlay milik Muse Bridge bisa ikut terlihat di gambar. Pohon layout yang sangat besar (> 2400 node) dianggap "mungkin berisi kata sandi" dan ditolak.
+- Wait keyframe dari daemon butuh id storyboard dan id langkah, serta Android 11+. Sama seperti run otomatis, pencocokan dilakukan pada frame yang diperkecil (360 px, dinilai pada 192 px), jadi keyframe yang sangat kecil bisa mendapat skor lebih rendah daripada di sandbox.
 - Replay memakai frame rekaman tanpa teks rekaman, jadi syarat teks untuk langkah berisiko hanya diperiksa saat run langsung.
 - Teach mode memakai wilayah persegi tetap di sekitar sentuhan. Perhalus setelahnya dengan "Re-mark region".
 - UI berbahasa Inggris; bahasa Indonesia baru tersedia untuk teks yang tampil di sistem (nama aplikasi, deskripsi aksesibilitas, notifikasi).

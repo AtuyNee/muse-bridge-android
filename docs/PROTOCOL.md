@@ -17,7 +17,8 @@ All examples use synthetic values (`192.0.2.10`, token `change-me`).
 ```
 daemon → phone   {"type":"challenge","nonce":"9f2c…(32 hex)","server":"muse-bridge-daemon","protocol":1}
 phone  → daemon  {"type":"hello","device":"phone","app_version":"0.1.0","proof":"<hex>","protocol":1,
-                  "capabilities":["layout","gestures","screenshot","affirm","chat","graph_patch"]}
+                  "capabilities":["layout","gestures","screenshot","affirm","chat","graph_patch",
+                                  "daemon_screenshot","keyframe_wait"]}
 daemon → phone   {"type":"hello_ok","session":"a1b2c3d4e5f6"}
               or {"type":"auth_error","reason":"bad token proof"}   (then the daemon closes)
 ```
@@ -47,6 +48,7 @@ every ~15 s; the phone drops the link after 60 s of silence.
 | `list_modes` | `id` | replies `modes` |
 | `run_mode` | `id`, `storyboard`, `max_steps` (1–2000, default 200) | asks the user in the overlay (Run / Cancel, 45 s), then runs the mode with the auto runner; sends `event` `mode_progress` per action and one final `run_result` |
 | `stop_mode` | `id` | stops the running mode; replies `run_result` with status `stopping` or `idle` |
+| `screenshot` | `id`, `max_width` (160–720, default 540) | captures **one** downscaled JPEG, only if every gate in §3.1 holds; replies `screenshot_result` |
 
 Examples:
 
@@ -56,6 +58,8 @@ Examples:
 {"type":"graph_patch","id":"g2","storyboard":"sbm4x1z","note":"stricter","ops":[{"op":"set_threshold","step":"s1k2","value":0.8}]}
 {"type":"install_package","id":"i1","url":"https://example.org/synthetic-maa-demo.zip","sha256":"<64 hex chars>","note":"demo routine"}
 {"type":"run_mode","id":"r1","storyboard":"pkgm4x1z_0","max_steps":100}
+{"type":"screenshot","id":"x1","max_width":540}
+{"type":"action","plan":{"id":"p9","ttl_ms":15000,"actions":[{"do":"wait","until":{"cond":"keyframe_visible","graph":"sbm4x1z","step":"s1k2","min_score":0.8},"timeout_ms":8000}]}}
 ```
 
 Inline `data_b64` installs must fit in one line (4 MB limit), so the reference daemon caps inline
@@ -67,7 +71,7 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 |---|---|---|
 | `hello` | see §1 | handshake |
 | `pong` | `id` | answer to `ping` |
-| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` | after connect and when pause changes |
+| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command) | after connect, when pause changes and when the user flips *Allow daemon screenshots* |
 | `state` | `id`, `package`, `paused`, `allowed`, `note`, `tree` (see §5 or `null`) | answer to `request_state`, or sent manually from the Layout viewer |
 | `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode` |
 | `action_result` | `plan`, `status`, `detail`, `executed` (number of actions completed) | after an `action` |
@@ -77,11 +81,35 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 | `install_result` | `id`, `status`, `package` (name or null), `version`, `storyboards[]` (`id`, `name`, `steps`), `report[]` (import report lines, e.g. `UNSUPPORTED [Node]: recognition ColorMatch`), `detail` | after `install_package` |
 | `modes` | `id`, `modes[]` (`id`, `name`, `source`, `steps`, `package` or null, `unsupported` count) | after `list_modes` |
 | `run_result` | `id`, `storyboard`, `status`, `steps` (actions executed), `detail` | end of a `run_mode`, or answer to `stop_mode` |
+| `screenshot_result` | `id`, `status`, `detail`, `package` (foreground app), `format` (`"jpeg"` or null), `width`, `height`, `data_b64` (base64 JPEG, only when `status` is `ok`) | after `screenshot` |
 | `error` | `code`, `detail` | `bad_message`, `handler_error`, `unsupported` |
 
 `state` is refused with `tree: null` when automation is paused (`note: "paused"`) or the
 foreground app is not on the allowlist (`allowed: false`). It is also refused when the
 accessibility service is off.
+
+### 3.1 Daemon screenshots
+
+`screenshot` is refused (`screenshot_result.status: "refused"`, `detail` starts with the code) unless
+**all** of these hold, checked in this order:
+
+| code | gate |
+|---|---|
+| `disabled` | the user turned on **Allow daemon screenshots** on the dashboard (default OFF; the emergency stop turns it off again; never restored from a backup; the daemon cannot change it) |
+| `kill_switch` | the emergency stop has not been used since the user last resumed automation on the phone (a daemon `resume` does not clear it) |
+| `paused` | automation is not paused |
+| `accessibility_off` | the accessibility service is running |
+| `unsupported` | Android 11 (API 30) or newer |
+| `blocked` | the foreground app is on the allowlist (same rule as actions) |
+| `password_field` | no password field anywhere in the layout tree of the active window or of any other window the service can see. Hidden fields count too. A missing or very large tree (> 2400 nodes) counts as "maybe" and is refused |
+| `rate_limited` | at most one daemon screenshot per second (`detail` says when to retry) |
+
+The gates are checked again after the capture. If the screen changed in between (another app
+came to the front, a password field appeared), the frame is discarded and the reply is `refused`
+with `changed` or the failing code. The image is the full screen scaled to at most `max_width`
+pixels wide (never upscaled), JPEG quality 70. Muse Bridge's own overlays may show in it.
+`status: "failed"` means the system refused the capture (e.g. too frequent) or encoding failed.
+Every request is written to the phone's log. Frames are never streamed.
 
 ### Result statuses
 
@@ -127,7 +155,7 @@ late. Actions run in order; the first failure stops the plan.
 | `home` | — |
 | `set_text` | `text`, `target` (optional: match against hint / description / view id; default = focused field). Password fields are never targeted. |
 | `tap_text` | `text` — clicks the node whose text/description matches (exact first, then contains) |
-| `wait` | `until` (condition, §7), `timeout_ms` (100–60000). Keyframe conditions are only evaluated inside storyboard runs; in daemon plans they fail with a clear message. |
+| `wait` | `until` (condition, §7), `timeout_ms` (100–60000). Keyframe conditions in daemon plans must carry `graph` (see §7). |
 
 ## 5. Layout tree
 
@@ -178,13 +206,27 @@ undo in the Preview sandbox.
 
 | `cond` | fields | satisfied when |
 |---|---|---|
-| `keyframe_visible` | `step`, `min_score` | the step's keyframe scores ≥ `min_score` |
-| `keyframe_gone` | `step`, `max_score` (default 0.40) | the keyframe scores < `max_score` |
+| `keyframe_visible` | `step`, `min_score` (default 0.65), `graph` (daemon plans only) | the step's keyframe scores ≥ `min_score` |
+| `keyframe_gone` | `step`, `max_score` (default 0.40), `graph` (daemon plans only) | the keyframe scores < `max_score` |
 | `text_visible` | `text` | some on-screen text matches (similarity ≥ 0.80) |
 | `text_gone` | `text` | no on-screen text matches |
 | `loading_gone` | — | no progress-bar class and no short "loading…/memuat…" text |
 | `frame_stable` | `stable_ms`, `max_diff` | consecutive screenshots differ ≤ `max_diff` for `stable_ms` (needs Android 11+) |
 | `color_match` | `roi` (normalized `[l,t,r,b]`, default whole screen), `ranges` (`[[lr,lg,lb,ur,ug,ub], …]`), `min_fraction` (0..1 of the frame's pixels), `inverse` | at least `max(1, ⌈min_fraction × frame pixels⌉)` pixels in `roi` fall in any range (with `inverse`: fewer than that); evaluated on a downscaled screenshot (needs Android 11+) |
+
+**Keyframe conditions in daemon `wait` actions.** Inside a storyboard run, `step` refers to the
+running graph and `graph` is left out (ignored if present), exactly as before. In a daemon plan
+`graph` (the storyboard id from `list_modes`) is required. The phone loads that step's stored
+keyframe crop and mask. It captures frames the same way the auto runner does (screenshot
+downscaled to 360 px, matched at 192 px) and scores them with the similarity engine.
+
+The wait fails with a clear `detail` when `graph` is missing, the storyboard or step is unknown,
+the step has no keyframe image, or the device is below Android 11. It never passes silently.
+
+Frames are only taken while an allowlisted app is in front. Otherwise `keyframe_visible` counts
+as not met and `keyframe_gone` as unknown; at the timeout that ends as "could not be scored",
+never as gone. A timeout `detail` includes the last score. Pause and the emergency stop cancel
+the wait, and the plan TTL is checked before the wait starts, as for every action.
 
 Timing is always condition-based: wait bounds for storyboard transitions are learned from observed
 durations (p90 × 1.5 + 300 ms, clamped to 0.8–30 s, default 5 s). A watchdog escalates instead

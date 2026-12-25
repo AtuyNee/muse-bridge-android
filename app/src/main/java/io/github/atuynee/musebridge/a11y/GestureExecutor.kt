@@ -12,8 +12,12 @@ import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.engine.Action
 import io.github.atuynee.musebridge.engine.ActionPlan
 import io.github.atuynee.musebridge.engine.ConditionTracker
+import io.github.atuynee.musebridge.engine.KeyframeRef
+import io.github.atuynee.musebridge.engine.Template
 import io.github.atuynee.musebridge.engine.WaitCondition
 import io.github.atuynee.musebridge.engine.WaitStatus
+import io.github.atuynee.musebridge.run.AutoRunner
+import io.github.atuynee.musebridge.storyboard.StoryboardStore
 
 /**
  * Executes actions through the accessibility service. Every step of a plan re-checks the
@@ -115,23 +119,53 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
         if (!accepted) cb(false, "gesture rejected (is the service enabled with gesture permission?)")
     }
 
-    /** Polls the screen until [cond] holds; keyframe conditions belong to storyboard runs. */
+    /**
+     * Polls the screen until [cond] holds. Keyframe conditions name their storyboard (`graph`) and
+     * step; the stored keyframe is matched on frames captured exactly like an auto run. Keyframe
+     * frames are only taken while an allowlisted app is in front; elsewhere the condition stays
+     * unobserved (visible = not met, gone = unknown), so switching apps never makes it "pass".
+     */
     private fun waitFor(cond: WaitCondition, timeoutMs: Long, gen: Int, cb: (Boolean, String) -> Unit) {
-        if (cond is WaitCondition.KeyframeVisible || cond is WaitCondition.KeyframeGone) {
-            return cb(false, "keyframe conditions are evaluated in storyboard runs (preview sandbox), not in daemon plans")
+        val keyframe = try {
+            KeyframeRef.of(cond)
+        } catch (e: IllegalArgumentException) {
+            return cb(false, e.message ?: "invalid keyframe condition")
         }
-        val needFrame = WaitCondition.needsFrame(listOf(cond))
+        var templates: Map<String, Template> = emptyMap()
+        if (keyframe != null) {
+            if (!ScreenGrabber.supported) return cb(false, ScreenGrabber.FALLBACK_MESSAGE)
+            val (graphId, stepId) = keyframe
+            val store = StoryboardStore(svc)
+            val step = try {
+                KeyframeRef.resolve(store.load(graphId)?.graph, graphId, stepId)
+            } catch (e: IllegalArgumentException) {
+                return cb(false, e.message ?: "unknown keyframe")
+            }
+            val tpl = store.template(graphId, step)
+                ?: return cb(false, "step '$stepId' in storyboard '$graphId' has no keyframe image")
+            templates = mapOf(stepId to tpl)
+        }
+        val needFrame = keyframe != null || WaitCondition.needsFrame(listOf(cond))
         if (needFrame && !ScreenGrabber.supported) return cb(false, ScreenGrabber.FALLBACK_MESSAGE)
         val start = System.currentTimeMillis()
         val tracker = ConditionTracker(listOf(cond), start, timeoutMs)
-        val observer = LiveObserver(svc)
+        val observer = if (keyframe != null) AutoRunner.runnerObserver(svc) else LiveObserver(svc)
+        var lastScore: Double? = null
+        var blocked = false
+        fun scoreNote() = (lastScore?.let { " (last score %.2f)".format(it) } ?: "") +
+            (if (blocked) "; frames were skipped while a non-allowlisted app was in front" else "")
         fun poll() {
             if (gen != generation) return cb(false, "cancelled")
-            observer.observe(needFrame, emptyMap()) { obs, _ ->
+            val allowed = keyframe == null || settings.isPackageAllowed(svc.foregroundPackage(), svc.packageName)
+            if (!allowed) blocked = true
+            observer.observe(needFrame && allowed, if (allowed) templates else emptyMap()) { obs, _ ->
+                if (gen != generation) return@observe cb(false, "cancelled")
+                keyframe?.let { (_, stepId) -> obs.keyframeScores[stepId]?.let { lastScore = it } }
                 when (tracker.update(obs)) {
                     WaitStatus.SATISFIED -> cb(true, "")
-                    WaitStatus.TIMED_OUT -> cb(false, "timed out after ${timeoutMs}ms waiting for ${cond.describe()}")
-                    WaitStatus.UNSUPPORTED -> cb(false, "condition not observable on this device")
+                    WaitStatus.TIMED_OUT -> cb(false, "timed out after ${timeoutMs}ms waiting for ${cond.describe()}${scoreNote()}")
+                    WaitStatus.UNSUPPORTED -> cb(false, if (keyframe != null) "keyframe could not be scored within ${timeoutMs}ms${scoreNote()}"
+                        else "condition not observable on this device")
                     WaitStatus.WAITING -> main.postDelayed({ poll() }, if (needFrame) 100L else 250L)
                 }
             }

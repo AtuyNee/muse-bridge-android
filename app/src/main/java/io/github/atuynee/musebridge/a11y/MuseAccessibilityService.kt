@@ -118,6 +118,17 @@ class MuseAccessibilityService : AccessibilityService() {
         return Msg.State(id, pkg, r.tree, false, true, if (r.truncated) "truncated at ${TreeSerializer.MAX_NODES} nodes" else null)
     }
 
+    /**
+     * True when a password field may be on screen: in the active window or any other window the
+     * service can see. Without an active window it cannot be ruled out, so that counts as true.
+     */
+    fun passwordFieldOnScreen(): Boolean {
+        val root = rootInActiveWindow ?: return true
+        if (TreeSerializer.hasPasswordField(root)) return true
+        val others = try { windows } catch (e: Exception) { emptyList() }
+        return others.any { w -> w.root?.let { TreeSerializer.hasPasswordField(it) } == true }
+    }
+
     /** Local snapshot for the on-device Layout viewer (user-initiated, never sent automatically). */
     fun snapshotLocal(): TreeSerializer.Result? {
         val root = rootInActiveWindow ?: return null

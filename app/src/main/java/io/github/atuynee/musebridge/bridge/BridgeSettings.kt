@@ -42,6 +42,19 @@ class BridgeSettings(ctx: Context) {
         get() = p.getBoolean("allow_all", false)
         set(v) = p.edit().putBoolean("allow_all", v).apply()
 
+    /**
+     * User opt-in for the daemon `screenshot` command. Defaults OFF, is turned off again by the
+     * emergency stop, and is deliberately not part of backups (a restore never enables it).
+     */
+    var daemonScreenshots: Boolean
+        get() = p.getBoolean("daemon_screenshots", false)
+        set(v) = p.edit().putBoolean("daemon_screenshots", v).apply()
+
+    /** Set by the emergency stop; cleared only when the user resumes automation on the phone. */
+    var killSwitch: Boolean
+        get() = p.getBoolean("kill_switch", false)
+        set(v) = p.edit().putBoolean("kill_switch", v).apply()
+
     var allowlist: Set<String>
         get() = p.getStringSet("allowlist", emptySet())?.toSet() ?: emptySet()
         set(v) = p.edit().putStringSet("allowlist", v.toSet()).apply()

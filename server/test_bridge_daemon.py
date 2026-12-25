@@ -201,6 +201,67 @@ class PackageBuilderTests(unittest.TestCase):
             c.build("run")
 
 
+SYNTHETIC_JPEG = b"\xff\xd8\xff\xe0synthetic-jpeg-bytes\xff\xd9"
+
+
+class DaemonChannelBuilderTests(unittest.TestCase):
+    def test_keyframe_condition_and_specs(self):
+        self.assertEqual(bd.keyframe_cond("sbdemo", "s1"),
+                         {"cond": "keyframe_visible", "graph": "sbdemo", "step": "s1", "min_score": 0.65})
+        self.assertEqual(bd.keyframe_cond("sbdemo", "s1", gone=True)["max_score"], 0.40)
+        w = bd.parse_action_spec("wait:keyframe:sbdemo/s1@0.8,8000")
+        self.assertEqual(w["until"], {"cond": "keyframe_visible", "graph": "sbdemo", "step": "s1", "min_score": 0.8})
+        self.assertEqual(w["timeout_ms"], 8000)
+        g = bd.parse_action_spec("wait:kfgone:pkg1_0/s2")
+        self.assertEqual((g["until"]["cond"], g["until"]["max_score"], g["timeout_ms"]), ("keyframe_gone", 0.40, 5000))
+        for bad in ("wait:keyframe:nostep", "wait:keyframe:/s1", "wait:keyframe:sb/", "wait:keyframe:sb/s1@1.5"):
+            with self.assertRaises(ValueError):
+                bd.parse_action_spec(bad)
+
+    def test_screenshot_msg_is_clamped(self):
+        m = bd.screenshot_msg()
+        self.assertEqual((m["type"], m["max_width"]), ("screenshot", 540))
+        self.assertEqual(bd.screenshot_msg(5000)["max_width"], 720)
+        self.assertEqual(bd.screenshot_msg(10)["max_width"], 160)
+
+    def test_screenshot_bytes_and_save(self):
+        import base64
+        import tempfile
+        ok = {"type": "screenshot_result", "id": "x1", "status": "ok", "detail": "", "package": "com.example.app",
+              "format": "jpeg", "width": 540, "height": 1200, "data_b64": base64.b64encode(SYNTHETIC_JPEG).decode()}
+        self.assertEqual(bd.screenshot_bytes(ok), SYNTHETIC_JPEG)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "shot.jpg")
+            self.assertEqual(bd.save_screenshot(ok, path), len(SYNTHETIC_JPEG))
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), SYNTHETIC_JPEG)
+            refused = {"status": "refused", "detail": "disabled: daemon screenshots are off"}
+            with self.assertRaisesRegex(ValueError, "refused: disabled"):
+                bd.save_screenshot(refused, os.path.join(d, "no.jpg"))
+            self.assertFalse(os.path.exists(os.path.join(d, "no.jpg")))
+        for bad in ({**ok, "format": "png"}, {**ok, "data_b64": "!!notbase64"},
+                    {**ok, "data_b64": base64.b64encode(b"GIF89a").decode()}):
+            with self.assertRaises(ValueError):
+                bd.screenshot_bytes(bad)
+
+    def test_console_screenshot_and_waitkf(self):
+        c = bd.Console(None, send=lambda m: True, out=lambda s: None)
+        self.assertEqual(c.build("screenshot out.jpg --width 300")["max_width"], 300)
+        self.assertEqual(c.build("screenshot")["type"], "screenshot")
+        with self.assertRaises(ValueError):
+            c.build("screenshot a.jpg b.jpg")
+        m = c.build("waitkf sbdemo s1 --score 0.8 --timeout 12000")
+        act = m["plan"]["actions"][0]
+        self.assertEqual(act["until"], {"cond": "keyframe_visible", "graph": "sbdemo", "step": "s1", "min_score": 0.8})
+        self.assertEqual(act["timeout_ms"], 12000)
+        self.assertGreaterEqual(m["plan"]["ttl_ms"], 17000)  # plan outlives the wait
+        g = c.build("waitkf sbdemo s1 --gone")["plan"]["actions"][0]["until"]
+        self.assertEqual(g["cond"], "keyframe_gone")
+        with self.assertRaises(ValueError):
+            c.build("waitkf sbdemo")
+        self.assertEqual(c.build('plan "wait:keyframe:sbdemo/s1;taptext:OK"')["plan"]["actions"][0]["until"]["graph"], "sbdemo")
+
+
 class ExamplePackageTests(unittest.TestCase):
     """The checked-in synthetic example must verify with the documented checksum rules."""
 
@@ -344,6 +405,59 @@ class DaemonTests(unittest.TestCase):
         self.assertIsNone(self.daemon.install_package(url="https://example.org/a.zip", timeout=0.1))
         self.assertIsNone(self.daemon.list_modes(timeout=0.1))
         self.assertIsNone(self.daemon.run_mode("x", timeout=0.1))
+        self.assertIsNone(self.daemon.screenshot(timeout=0.1))
+        self.assertIsNone(self.daemon.wait_keyframe("sb", "s1", timeout_ms=100))
+
+    def test_screenshot_and_keyframe_wait_round_trip(self):
+        import base64
+        import tempfile
+        import threading
+        phone = FakePhone(self.daemon.port)
+        try:
+            self.assertTrue(wait_until(lambda: self.daemon.connected))
+
+            def phone_side():
+                req = phone.recv_type("screenshot")
+                phone.send({"type": "screenshot_result", "id": req["id"], "status": "refused",
+                            "detail": "disabled: daemon screenshots are off", "package": "com.example.app",
+                            "format": None, "width": 0, "height": 0, "data_b64": None})
+                req = phone.recv_type("screenshot")
+                phone.send({"type": "screenshot_result", "id": "decoy", "status": "ok", "detail": "", "package": "x",
+                            "format": "jpeg", "width": 1, "height": 1, "data_b64": base64.b64encode(b"\xff\xd8x").decode()})
+                phone.send({"type": "screenshot_result", "id": req["id"], "status": "ok", "detail": "",
+                            "package": "com.example.app", "format": "jpeg", "width": req["max_width"], "height": 800,
+                            "data_b64": base64.b64encode(SYNTHETIC_JPEG).decode()})
+                req = phone.recv_type("action")
+                cond = req["plan"]["actions"][0]["until"]
+                status = "ok" if cond.get("graph") == "sbdemo" else "failed"
+                phone.send({"type": "action_result", "plan": req["plan"]["id"], "status": status,
+                            "detail": "", "executed": 1})
+                # console path: screenshot saved to a file
+                req = phone.recv_type("screenshot")
+                phone.send({"type": "screenshot_result", "id": req["id"], "status": "ok", "detail": "",
+                            "package": "com.example.app", "format": "jpeg", "width": 540, "height": 1200,
+                            "data_b64": base64.b64encode(SYNTHETIC_JPEG).decode()})
+
+            t = threading.Thread(target=phone_side)
+            t.start()
+            refused = self.daemon.screenshot(timeout=5)
+            self.assertEqual(refused["status"], "refused")
+            ok = self.daemon.screenshot(max_width=400, timeout=5)
+            self.assertEqual((ok["status"], ok["width"]), ("ok", 400))  # matched by id, not the decoy
+            self.assertEqual(bd.screenshot_bytes(ok), SYNTHETIC_JPEG)
+            res = self.daemon.wait_keyframe("sbdemo", "s1", score=0.8, timeout_ms=3000)
+            self.assertEqual(res["status"], "ok")
+            out: list[str] = []
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "shot.jpg")
+                console = bd.Console(self.daemon, out=out.append)
+                self.assertTrue(console.handle(f"screenshot {path}"))
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), SYNTHETIC_JPEG)
+            self.assertIn("saved", out[-1])
+            t.join(5)
+        finally:
+            phone.close()
 
     def test_requires_token(self):
         with self.assertRaises(ValueError):

@@ -153,6 +153,25 @@ object TreeSerializer {
         return found
     }
 
+    /**
+     * True when any node under [root] is a password field. Unlike [walk] this also looks at nodes
+     * not visible to the user, so it errs on the side of refusing (used to gate screenshots).
+     * Hitting the node/depth cap also counts as "maybe": the caller cannot prove there is none.
+     */
+    fun hasPasswordField(root: AccessibilityNodeInfo): Boolean {
+        var seen = 0
+        fun visit(n: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (++seen > MAX_NODES * 4 || depth > MAX_DEPTH) return true
+            if (n.isPassword) return true
+            for (i in 0 until n.childCount) {
+                val ch = n.getChild(i) ?: continue
+                if (visit(ch, depth + 1)) return true
+            }
+            return false
+        }
+        return visit(root, 0)
+    }
+
     private fun walk(n: AccessibilityNodeInfo, depth: Int, f: (AccessibilityNodeInfo) -> Unit) {
         if (depth > MAX_DEPTH || !n.isVisibleToUser) return
         f(n)

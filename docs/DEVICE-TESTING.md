@@ -122,14 +122,34 @@ All of these are on the dashboard under **Setup checklist**.
 - [ ] From the daemon: `install examples/packages/synthetic-maa-demo.musebridge` → the phone asks for approval; **Cancel (install nothing)** installs nothing.
 - [ ] If you have a real MaaFramework resource pack of your own, import it only to read the report. Do not run its modes in this pass.
 
-## 11. Kill switch and pause
+## 11. Daemon screenshots and keyframe waits
+
+Use only your own test app with dummy data on screen. Delete the saved images afterwards.
+
+- [ ] Fresh install: the dashboard *Safety* panel shows **Daemon screenshots off**. From the daemon: `screenshot shot.jpg` → `refused` with `disabled`, and no file is written.
+- [ ] Press **Allow daemon screenshots**. The daemon's next `status` shows `daemon_screenshots: true`. With the allowlisted test app in front: `screenshot shot.jpg` saves a JPEG ≤ 540 px wide; `screenshot big.jpg --width 2000` is at most 720 px wide. Open both and check they show the test app (our own overlays may show too). The dashboard log lists each request.
+- [ ] Rate limit: run `screenshot a.jpg` twice within one second (e.g. paste two lines quickly). The second is `refused` with `rate_limited`.
+- [ ] Non-allowlisted app in front → `refused` with `blocked`. Our own Muse Bridge screen in front → `blocked` too.
+- [ ] Open a login form in the test app with a password field (dummy value) → `refused` with `password_field`. Also try a screen where the password field is scrolled out of view: it must still be refused. Note any app where a visible PIN or password is **not** detected (custom-drawn keypads are a known limit).
+- [ ] **Pause automation** → `refused` with `paused`. Resume.
+- [ ] Switch apps right after sending `screenshot` (try a few times). You must get either a picture of the allowlisted app or `refused … (captured frame discarded)`, never a picture of the other app.
+- [ ] Android 8–10 device (if you have one): `refused` with `unsupported`.
+- [ ] Keyframe wait, with the storyboard from section 6 (find its id with `modes` and the step id in the sandbox or the `run_mode` progress events): on the matching screen, `waitkf <storyboard> <step> --timeout 8000` reports `ok` quickly. On a different screen it reports `failed … timed out … (last score 0.xx)` after about 8 s.
+- [ ] `waitkf <storyboard> <step> --gone --timeout 8000` while the keyframe is on screen, then leave that screen within 8 s: it reports `ok` only after the screen changed.
+- [ ] `waitkf nosuchboard s1` → `failed` with `unknown storyboard`. `waitkf <storyboard> nosuchstep` → `unknown step`. A plan with `{"cond":"keyframe_visible","step":"s1"}` but no `graph` → failed with a message asking for `graph`.
+- [ ] Start a `waitkf … --timeout 20000`, then switch to a non-allowlisted app: it must not report `ok` for `--gone`. The failure detail mentions skipped frames.
+- [ ] Start a `waitkf … --timeout 20000` and press **Pause automation**: the wait ends as cancelled.
+- [ ] Storyboard runs still work as before: repeat the section 6 **Run mode (auto)** once.
+
+## 12. Kill switch and pause
 
 - [ ] Start a **Run mode (auto)** on your own storyboard, then press **Pause automation** on the dashboard (or `pause` from the daemon): the run stops with *paused* and no further taps happen.
 - [ ] While paused, `tap 0.5 0.5` from the daemon is refused. **Resume automation** restores it.
 - [ ] Start a run again and press **■ EMERGENCY STOP** (dashboard) or STOP in the notification: overlays disappear, the bridge stops and the accessibility service is turned **off**. Re-enabling it is manual.
 - [ ] After the emergency stop, confirm nothing is still running: no AUTO RUN panel, no floating buttons, the daemon shows the phone disconnected.
+- [ ] After the emergency stop the dashboard shows **Daemon screenshots off**. Re-enable accessibility, start the bridge, turn the toggle on again and send `resume` from the daemon: `screenshot` must still be refused, with `kill_switch` (or `paused`). Only **Resume automation** on the phone clears it.
 
-## 12. What to report back
+## 13. What to report back
 
 For each failure, send one short note with:
 

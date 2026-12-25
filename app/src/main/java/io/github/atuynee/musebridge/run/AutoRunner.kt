@@ -49,7 +49,7 @@ class AutoRunner(
     private val settings = BridgeSettings(svc)
     private var graph: StoryboardGraph = store.load(graphId)?.graph ?: StoryboardGraph(graphId, "missing")
     private val templates: Map<String, Template> = SandboxLogic.loadTemplates(store, graph)
-    private val observer = LiveObserver(svc, SimilarityEngine(workWidth = 192), rasterWidth = 360)
+    private val observer = runnerObserver(svc)
     // Backstop only: it is reset whenever the candidate set changes, and its limit is above the
     // longest learned wait bound (30 s), so interrupt / on_error fallbacks always get their turn.
     private val watchdog = Watchdog(maxUnknownObservations = Int.MAX_VALUE, maxUnknownMs = 45_000)
@@ -254,6 +254,9 @@ class AutoRunner(
     companion object {
         @Volatile var current: AutoRunner? = null
             private set
+
+        /** Frame capture + matching settings of auto runs; daemon keyframe waits use the same. */
+        fun runnerObserver(svc: MuseAccessibilityService) = LiveObserver(svc, SimilarityEngine(workWidth = 192), rasterWidth = 360)
 
         fun stopCurrent(reason: String) {
             val r = current ?: return

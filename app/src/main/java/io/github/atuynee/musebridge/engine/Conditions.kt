@@ -13,16 +13,21 @@ sealed class WaitCondition {
 
     fun toJson(): Map<String, Any?> = linkedMapOf<String, Any?>("cond" to wire) + body()
 
-    data class KeyframeVisible(val stepId: String, val minScore: Double = 0.65) : WaitCondition() {
+    /**
+     * Keyframe conditions name a step. Inside a storyboard run the step belongs to the running
+     * graph and [graphId] is null (and ignored when set). In daemon `wait` actions [graphId]
+     * (wire field `graph`) is required so the phone knows which storyboard holds the keyframe.
+     */
+    data class KeyframeVisible(val stepId: String, val minScore: Double = 0.65, val graphId: String? = null) : WaitCondition() {
         override val wire = "keyframe_visible"
-        override fun body() = mapOf("step" to stepId, "min_score" to minScore)
-        override fun describe() = "keyframe '$stepId' visible ≥ %.2f".format(minScore)
+        override fun body() = withGraph(graphId, mapOf("step" to stepId, "min_score" to minScore))
+        override fun describe() = "keyframe '${label(graphId, stepId)}' visible ≥ %.2f".format(minScore)
     }
 
-    data class KeyframeGone(val stepId: String, val maxScore: Double = SimilarityEngine.CANDIDATE_FLOOR) : WaitCondition() {
+    data class KeyframeGone(val stepId: String, val maxScore: Double = SimilarityEngine.CANDIDATE_FLOOR, val graphId: String? = null) : WaitCondition() {
         override val wire = "keyframe_gone"
-        override fun body() = mapOf("step" to stepId, "max_score" to maxScore)
-        override fun describe() = "keyframe '$stepId' gone (< %.2f)".format(maxScore)
+        override fun body() = withGraph(graphId, mapOf("step" to stepId, "max_score" to maxScore))
+        override fun describe() = "keyframe '${label(graphId, stepId)}' gone (< %.2f)".format(maxScore)
     }
 
     data class TextVisible(val text: String) : WaitCondition() {
@@ -83,6 +88,12 @@ sealed class WaitCondition {
     }
 
     companion object {
+        /** Adds `graph` only when set, so storyboard-run conditions serialize exactly as before. */
+        private fun withGraph(graphId: String?, body: Map<String, Any?>): Map<String, Any?> =
+            if (graphId == null) body else linkedMapOf<String, Any?>("graph" to graphId) + body
+
+        private fun label(graphId: String?, stepId: String) = if (graphId == null) stepId else "$graphId/$stepId"
+
         /**
          * Devices without screenshots (Android 8–10) can never observe "frame stable"; waiting on
          * it would always time out. There, "no loading indicator" (accessibility only) stands in.
@@ -97,8 +108,8 @@ sealed class WaitCondition {
             conditions.any { it is FrameStable || it is ColorMatch }
 
         fun fromJson(o: JObj): WaitCondition = when (val c = o.str("cond")) {
-            "keyframe_visible" -> KeyframeVisible(o.str("step"), o.num("min_score", 0.65))
-            "keyframe_gone" -> KeyframeGone(o.str("step"), o.num("max_score", SimilarityEngine.CANDIDATE_FLOOR))
+            "keyframe_visible" -> KeyframeVisible(o.str("step"), o.num("min_score", 0.65), o.strOrNull("graph")?.takeIf { it.isNotBlank() })
+            "keyframe_gone" -> KeyframeGone(o.str("step"), o.num("max_score", SimilarityEngine.CANDIDATE_FLOOR), o.strOrNull("graph")?.takeIf { it.isNotBlank() })
             "text_visible" -> TextVisible(o.str("text"))
             "text_gone" -> TextGone(o.str("text"))
             "loading_gone" -> LoadingGone

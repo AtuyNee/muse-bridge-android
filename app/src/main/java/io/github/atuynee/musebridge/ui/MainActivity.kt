@@ -199,6 +199,15 @@ class MainActivity : Activity() {
             Safety.setPaused(this, !paused, "dashboard")
             refreshDynamic()
         })
+        val shots = settings.daemonScreenshots
+        safety.addView(Flat.status(this, if (shots) null else true,
+            if (shots) "Daemon screenshots ALLOWED (on request, allowlisted apps only)" else "Daemon screenshots off"))
+        safety.addView(Flat.button(this, if (shots) "Turn off daemon screenshots" else "Allow daemon screenshots") {
+            Safety.setDaemonScreenshots(this, !shots)
+            refreshDynamic()
+        })
+        safety.addView(Flat.caption(this, "When allowed, the agent can request one downscaled screenshot (max 720 px wide, JPEG) at most once per second. " +
+            "Refused while paused, after the emergency stop, outside allowlisted apps, when a password field is on screen, or below Android 11. Off by default; the emergency stop turns it off."))
         safety.addView(Flat.button(this, "■ EMERGENCY STOP", Flat.Kind.DANGER) {
             Safety.emergencyStop(this, "dashboard button")
             Flat.toast(this, "Stopped everything. Accessibility service turned off; re-enable it in settings when ready.")
