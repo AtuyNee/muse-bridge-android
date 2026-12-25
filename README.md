@@ -105,6 +105,9 @@ python3 server/bridge_daemon.py gen-token                     # prints a random 
 python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token change-me
 ```
 
+**Session messages:** the session dock has a two-way message panel (phone ↔ daemon ↔ Muse process; no browser). Daemon CLI: `bridge_daemon.py msg "…" [--type question|data|choice] [--options a,b] [--wait]`, `inbox [--wait N]`, `ack <id>`. Local queueing, delivery, capture, matching and runs use no Muse tokens; only Muse reading or answering a message uses the Muse account limit. See docs/PROTOCOL.md §9.
+
+
 On the phone, enter the host, port and token on the dashboard, then press **Start bridge**.
 Ways to reach the daemon:
 

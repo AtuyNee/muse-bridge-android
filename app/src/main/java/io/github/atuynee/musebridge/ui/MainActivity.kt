@@ -22,6 +22,10 @@ import io.github.atuynee.musebridge.bridge.Safety
 import io.github.atuynee.musebridge.chat.ChatActivity
 import io.github.atuynee.musebridge.engine.Lang
 import io.github.atuynee.musebridge.engine.TokenState
+import io.github.atuynee.musebridge.engine.WizardLogic
+import io.github.atuynee.musebridge.engine.WizardStatus
+import io.github.atuynee.musebridge.engine.WizardStep
+import io.github.atuynee.musebridge.session.SessionController
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
 import io.github.atuynee.musebridge.storyboard.StoryboardListActivity
@@ -34,6 +38,8 @@ import io.github.atuynee.musebridge.teach.TeachActivity
 class MainActivity : Activity() {
     private lateinit var settings: BridgeSettings
     private lateinit var channels: LinearLayout
+    private lateinit var sessionPanel: LinearLayout
+    private val sessionListener: () -> Unit = { runOnUiThread { if (!isFinishing) refreshSession() } }
     private lateinit var checklist: LinearLayout
     private lateinit var bridgeStatus: LinearLayout
     private lateinit var safety: LinearLayout
@@ -58,6 +64,7 @@ class MainActivity : Activity() {
         })
         language.addView(Flat.caption(this, tr("dash.lang_caption")))
 
+        sessionPanel = Flat.panel(col, tr("session.panel"))
         channels = Flat.panel(col, tr("dash.channels"))
         checklist = Flat.panel(col, tr("dash.checklist"))
 
@@ -127,20 +134,79 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         BridgeHub.addListener(listener)
+        SessionController.addListener(sessionListener)
+        refreshSession()
         refreshStatic()
         refreshDynamic()
     }
 
     override fun onPause() {
         BridgeHub.removeListener(listener)
+        SessionController.removeListener(sessionListener)
         super.onPause()
     }
 
     /** Things that change only when the user returns from system settings. */
+    /** Session home: live status, start / resume dock / stop, allow the current app. */
+    private fun refreshSession() {
+        sessionPanel.removeAllViews()
+        val s = SessionController.state(this)
+        val next = SessionController.next(this)
+        if (s.active) {
+            sessionPanel.addView(Flat.status(this, true, tr("session.dash_active", s.target, s.storyboardName, s.keyframeCount, tr("session.phase_${s.phase.wire}"))))
+            sessionPanel.addView(Flat.caption(this, tr("session.next", tr("session.next_${next.wire}"))))
+            sessionPanel.addView(Flat.row(this,
+                Flat.button(this, tr("session.resume_dock"), Flat.Kind.PRIMARY) {
+                    if (SessionController.resumeDock(this)) moveTaskToBack(true) else Flat.toast(this, tr("session.block_a11y"))
+                },
+                Flat.button(this, tr("session.btn_stop"), Flat.Kind.QUIET) { SessionController.stop(this); refreshSession() }))
+        } else {
+            val target = SessionController.defaultTarget(this)
+            sessionPanel.addView(Flat.caption(this, tr("session.dash_intro")))
+            sessionPanel.addView(Flat.label(this, tr("session.dash_target", target.ifEmpty { tr("common.none_paren") }), mono = true))
+            val allowed = settings.allowlist.sorted()
+            sessionPanel.addView(Flat.button(this, tr("session.start"), Flat.Kind.PRIMARY) {
+                if (allowed.size > 1) {
+                    AlertDialog.Builder(this).setTitle(tr("session.pick_target"))
+                        .setItems(allowed.toTypedArray()) { _, i -> startSession(allowed[i]) }
+                        .setNegativeButton(tr("common.cancel"), null).show()
+                } else if (target.isEmpty()) {
+                    Flat.toast(this, tr("session.allow_none"))
+                    startActivity(Intent(this, AllowlistActivity::class.java))
+                } else startSession(target)
+            })
+        }
+        sessionPanel.addView(Flat.button(this, tr("session.btn_allow")) {
+            val pkg = SessionController.allowForeground(this)
+            Flat.toast(this, if (pkg != null) tr("session.allowed", pkg) else tr("session.allow_none"))
+            refreshStatic()
+            refreshSession()
+        })
+    }
+
+    private fun startSession(target: String) {
+        val err = SessionController.start(this, target)
+        if (err != null) { Flat.toast(this, err); return }
+        packageManager.getLaunchIntentForPackage(target)?.let { runCatching { startActivity(it) } } ?: moveTaskToBack(true)
+    }
+
     private fun refreshStatic() {
         checklist.removeAllViews()
         val a11yOn = MuseAccessibilityService.instance != null
         val a11yListed = MuseAccessibilityService.isEnabledInSettings(this)
+        val wiz = WizardStatus(
+            a11y = a11yOn, overlay = Settings.canDrawOverlays(this),
+            battery = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true,
+            hasAllowed = settings.allowAll || settings.allowlist.isNotEmpty(),
+            token = settings.isConfigured, sessionActive = SessionController.state(this).active
+        )
+        val cur = WizardLogic.current(wiz)
+        WizardStep.entries.forEach { st ->
+            val done = WizardLogic.done(wiz, st)
+            checklist.addView(Flat.label(this, (if (done) "[x] " else if (st == cur) "[>] " else "[ ] ") + tr(st.key),
+                mono = true, bold = st == cur, color = if (st == cur) Flat.PINK else Flat.INK))
+        }
+        checklist.addView(Flat.caption(this, if (cur == null) tr("wiz.all_done") else tr("wiz.next", tr(cur.key))))
         checklist.addView(Flat.status(this, a11yOn,
             when {
                 a11yOn -> tr("dash.a11y_running")

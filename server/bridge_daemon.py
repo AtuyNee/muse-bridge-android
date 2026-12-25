@@ -881,6 +881,335 @@ def _print_incoming(msg: dict) -> None:
         print("\n<- " + json.dumps(msg, ensure_ascii=False))
 
 
+# --------------------------------------------------------------------------------------------
+# Session discussion channel: phone dock <-> this daemon <-> the Muse process (CLI below).
+# Queueing/delivery here is local work and uses no Muse tokens; only the Muse process reading
+# and answering a message does.
+# --------------------------------------------------------------------------------------------
+
+MSG_TYPES = {"info": "info", "question": "question", "data": "data_request", "data_request": "data_request",
+             "choice": "quick_choice", "quick_choice": "quick_choice", "affirmation": "affirmation", "affirm": "affirmation"}
+EXIT_TIMEOUT = 3
+EXIT_OFFLINE = 4
+
+
+def default_state_dir() -> str:
+    return os.path.expanduser(os.environ.get("MUSE_BRIDGE_STATE", "~/.muse-bridge"))
+
+
+def msg_send_msg(text: str, msg_type: str = "info", options: Optional[list] = None, urgent: bool = False,
+                 timeout_s: Optional[int] = None, thread: Optional[str] = None, context: Optional[dict] = None,
+                 msg_id: Optional[str] = None) -> dict:
+    t = MSG_TYPES.get(msg_type.lower())
+    if t is None:
+        raise ValueError(f"unknown message type '{msg_type}' (info|question|data|choice|affirmation)")
+    if not text.strip():
+        raise ValueError("message text is empty")
+    opts = [o if isinstance(o, dict) else {"label": str(o)} for o in (options or []) if str(o).strip()]
+    if t == "quick_choice" and not opts:
+        raise ValueError("a choice message needs --options")
+    mid = msg_id or next_id("m")
+    m: dict = {"type": "msg_send", "id": mid, "thread": thread or "t_" + mid, "msg_type": t, "text": text,
+               "options": opts, "urgent": bool(urgent)}
+    if timeout_s:
+        m["timeout_s"] = max(5, int(timeout_s))
+    if context:
+        m["context"] = context
+    return m
+
+
+class MessageQueue:
+    """Persistent daemon-side queue (JSON file, atomic rewrite).
+
+    items:  events from the phone (msg_user / msg_reply / msg_timeout) not yet taken by Muse.
+    outbox: msg_send for the phone not yet acknowledged as delivered (sent again on reconnect).
+    acks:   read acks from Muse waiting for the phone to connect.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self.cond = threading.Condition()
+        self.items: list[dict] = []
+        self.outbox: list[dict] = []
+        self.acks: list[str] = []
+        self._seen: set[str] = set()
+        self.load()
+
+    def load(self) -> None:
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        self.items = list(data.get("items", []))
+        self.outbox = list(data.get("outbox", []))
+        self.acks = list(data.get("acks", []))
+        self._seen = set(data.get("seen", []))
+
+    def save(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"items": self.items, "outbox": self.outbox, "acks": self.acks,
+                       "seen": sorted(self._seen)[-2000:]}, fh, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+
+    @staticmethod
+    def event_key(kind: str, data: dict) -> str:
+        return f"{kind}:{data.get('reply_id') or data.get('id', '')}"
+
+    def add_event(self, kind: str, data: dict, now: Optional[float] = None) -> bool:
+        """Queues a phone event once (the phone resends unacked messages on reconnect)."""
+        key = self.event_key(kind, data)
+        with self.cond:
+            if key in self._seen:
+                return False
+            self._seen.add(key)
+            self.items.append({"kind": kind, "received_at": now if now is not None else time.time(), **data})
+            self.save()
+            self.cond.notify_all()
+            return True
+
+    def take(self, pred: Callable[[dict], bool]) -> list[dict]:
+        with self.cond:
+            got = [i for i in self.items if pred(i)]
+            if got:
+                self.items = [i for i in self.items if not pred(i)]
+                self.save()
+            return got
+
+    def wait_take(self, pred: Callable[[dict], bool], timeout: float) -> list[dict]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            got = self.take(pred)
+            if got:
+                return got
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return []
+            with self.cond:
+                self.cond.wait(min(left, 1.0))
+
+    def add_out(self, msg: dict) -> None:
+        with self.cond:
+            if not any(o.get("id") == msg.get("id") for o in self.outbox):
+                self.outbox.append(msg)
+                self.save()
+
+    def delivered(self, mid: str) -> None:
+        with self.cond:
+            before = len(self.outbox)
+            self.outbox = [o for o in self.outbox if o.get("id") != mid]
+            if len(self.outbox) != before:
+                self.save()
+
+    def add_ack(self, mid: str) -> None:
+        with self.cond:
+            if mid not in self.acks:
+                self.acks.append(mid)
+                self.save()
+
+    def clear_acks(self) -> list[str]:
+        with self.cond:
+            a, self.acks = self.acks, []
+            if a:
+                self.save()
+            return a
+
+
+def reply_matches(mid: str) -> Callable[[dict], bool]:
+    return lambda i: i.get("id") == mid and i.get("kind") in ("msg_reply", "msg_timeout")
+
+
+def is_user_message(i: dict) -> bool:
+    return i.get("kind") == "msg_user"
+
+
+class MessageHub:
+    """Hooks the queue into a running daemon: acks phone events, flushes on reconnect."""
+
+    def __init__(self, daemon: "BridgeDaemon", mq: MessageQueue):
+        self.daemon = daemon
+        self.mq = mq
+
+    def handle(self, msg: dict) -> None:
+        t = msg.get("type")
+        if t == "_connected":
+            self.flush()
+            return
+        if t != "event":
+            return
+        kind = msg.get("kind")
+        data = msg.get("data") or {}
+        if kind in ("msg_user", "msg_reply"):
+            self.mq.add_event(kind, data)
+            # delivered_to_daemon only — never "read": that needs an explicit ack from Muse.
+            self.daemon.send({"type": "msg_ack", "id": data.get("reply_id") or data.get("id", ""), "read": False})
+        elif kind == "msg_timeout":
+            self.mq.add_event(kind, data)
+        elif kind == "msg_delivered":
+            self.mq.delivered(str(data.get("id", "")))
+
+    def flush(self) -> None:
+        for m in list(self.mq.outbox):
+            if not self.daemon.send(m):
+                return
+        for mid in self.mq.clear_acks():
+            if not self.daemon.send({"type": "msg_ack", "id": mid, "read": True}):
+                self.mq.add_ack(mid)
+
+    def send_msg(self, m: dict) -> bool:
+        self.mq.add_out(m)
+        return self.daemon.send(m)
+
+    def ack(self, mid: str) -> bool:
+        if self.daemon.send({"type": "msg_ack", "id": mid, "read": True}):
+            return True
+        self.mq.add_ack(mid)
+        return False
+
+    # -- local control socket (CLI <-> running daemon) --
+    def control(self, req: dict) -> dict:
+        op = req.get("op")
+        if op == "msg":
+            m = req["msg"]
+            sent = self.send_msg(m)
+            wait = float(req.get("wait") or 0)
+            if wait <= 0:
+                return {"status": "sent" if sent else "queued", "id": m["id"]}
+            got = self.mq.wait_take(reply_matches(m["id"]), wait)
+            if not got:
+                return {"status": "timed_out", "id": m["id"], "delivered": not any(o.get("id") == m["id"] for o in self.mq.outbox)}
+            item = got[0]
+            return {"status": "replied" if item["kind"] == "msg_reply" else "timed_out", "id": m["id"], "reply": item}
+        if op == "inbox":
+            got = self.mq.take(is_user_message)
+            if not got and float(req.get("wait") or 0) > 0:
+                got = self.mq.wait_take(is_user_message, float(req["wait"]))
+            return {"status": "ok", "messages": got, "connected": self.daemon.connected}
+        if op == "ack":
+            return {"status": "sent" if self.ack(str(req.get("id", ""))) else "queued", "id": req.get("id")}
+        if op == "status":
+            return {"status": "ok", "connected": self.daemon.connected, "queued_for_phone": len(self.mq.outbox),
+                    "inbox": len(self.mq.items)}
+        return {"status": "error", "detail": f"unknown op {op!r}"}
+
+
+class ControlServer:
+    """Unix socket (mode 600) in the state dir; one JSON request line -> one JSON reply line."""
+
+    def __init__(self, path: str, hub: MessageHub):
+        self.path = path
+        self.hub = hub
+        self.sock: Optional[socket.socket] = None
+
+    def start(self) -> "ControlServer":
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(self.path)
+        os.chmod(self.path, 0o600)
+        s.listen(8)
+        self.sock = s
+        threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()  # type: ignore[union-attr]
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        with conn:
+            try:
+                f = conn.makefile("rb")
+                req = json.loads(f.readline(MAX_LINE_BYTES) or b"{}")
+                out = self.hub.control(req)
+            except Exception as exc:  # report, never crash the daemon
+                out = {"status": "error", "detail": str(exc)}
+            try:
+                conn.sendall((json.dumps(out, ensure_ascii=False) + "\n").encode())
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        if self.sock:
+            self.sock.close()
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+def control_request(state_dir: str, req: dict, timeout: Optional[float] = None) -> Optional[dict]:
+    """Sends one request to a running daemon; None when no daemon is listening."""
+    path = os.path.join(state_dir, "control.sock")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+    except OSError:
+        s.close()
+        return None
+    with s:
+        s.settimeout(timeout)
+        s.sendall((json.dumps(req) + "\n").encode())
+        line = s.makefile("rb").readline(MAX_LINE_BYTES)
+    return json.loads(line) if line else {"status": "error", "detail": "daemon closed the control connection"}
+
+
+def _queue_path(state_dir: str) -> str:
+    return os.path.join(state_dir, "messages.json")
+
+
+def cmd_msg(args: argparse.Namespace) -> int:
+    opts = [o.strip() for o in (args.options or "").split(",") if o.strip()]
+    timeout = args.timeout or (300 if args.wait else None)
+    try:
+        m = msg_send_msg(args.text, args.type, opts, args.urgent, timeout, args.thread)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    wait = (timeout + 5) if args.wait else 0  # small grace for the phone's own timeout event
+    out = control_request(args.state_dir, {"op": "msg", "msg": m, "wait": wait})
+    if out is None:
+        mq = MessageQueue(_queue_path(args.state_dir))
+        mq.add_out(m)
+        print(json.dumps({"status": "queued_offline", "id": m["id"],
+                          "detail": "daemon not running; sent to the phone when `serve` starts"}))
+        return EXIT_OFFLINE
+    print(json.dumps(out, ensure_ascii=False))
+    if out.get("status") == "timed_out":
+        return EXIT_TIMEOUT
+    return 0 if out.get("status") in ("replied", "sent", "queued") else 2
+
+
+def cmd_inbox(args: argparse.Namespace) -> int:
+    out = control_request(args.state_dir, {"op": "inbox", "wait": args.wait or 0})
+    if out is None:
+        mq = MessageQueue(_queue_path(args.state_dir))
+        out = {"status": "ok", "messages": mq.take(is_user_message), "connected": False, "daemon": "not running"}
+    print(json.dumps(out, ensure_ascii=False))
+    if args.wait and not out.get("messages"):
+        return EXIT_TIMEOUT
+    return 0
+
+
+def cmd_ack(args: argparse.Namespace) -> int:
+    out = control_request(args.state_dir, {"op": "ack", "id": args.id})
+    if out is None:
+        MessageQueue(_queue_path(args.state_dir)).add_ack(args.id)
+        out = {"status": "queued_offline", "id": args.id}
+    print(json.dumps(out))
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("MUSE_BRIDGE_TOKEN", "")
     if not token:
@@ -890,7 +1219,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("warning: using the example token 'change-me' — fine for a local test, not for real use", file=sys.stderr)
     if args.host == "0.0.0.0":
         print("warning: listening on all interfaces; use only on a trusted network", file=sys.stderr)
-    daemon = BridgeDaemon(args.host, args.port, token, on_message=_print_incoming).start()
+    daemon = BridgeDaemon(args.host, args.port, token, on_message=_print_incoming)
+    hub = MessageHub(daemon, MessageQueue(_queue_path(args.state_dir)))
+
+    def on_message(m: dict) -> None:
+        hub.handle(m)
+        _print_incoming(m)
+
+    daemon.on_message = on_message
+    daemon.start()
+    control = ControlServer(os.path.join(args.state_dir, "control.sock"), hub).start()
     print(f"Muse Bridge daemon listening on {args.host}:{daemon.port}. Type 'help'.")
     console = Console(daemon)
     try:
@@ -907,6 +1245,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        control.stop()
         daemon.stop()
     return 0
 
@@ -924,7 +1263,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     s.add_argument("--port", type=int, default=DEFAULT_PORT)
     s.add_argument("--token", default="", help="shared token (or env MUSE_BRIDGE_TOKEN)")
     s.add_argument("--no-console", action="store_true", help="run without the interactive console")
+    s.add_argument("--state-dir", default=default_state_dir(), help="message queue + control socket (default ~/.muse-bridge)")
     s.set_defaults(func=cmd_serve)
+    m = sub.add_parser("msg", help="send a message to the phone's session dock")
+    m.add_argument("text")
+    m.add_argument("--type", default="info", help="info|question|data|choice|affirmation")
+    m.add_argument("--options", default="", help="comma-separated quick choices")
+    m.add_argument("--urgent", action="store_true")
+    m.add_argument("--timeout", type=int, default=None, help="seconds the phone waits for an answer")
+    m.add_argument("--wait", action="store_true", help="block until reply/choice; exit 3 on timeout")
+    m.add_argument("--thread", default=None)
+    m.add_argument("--state-dir", default=default_state_dir())
+    m.set_defaults(func=cmd_msg)
+    i = sub.add_parser("inbox", help="print queued user messages from the phone (consumes them)")
+    i.add_argument("--wait", type=float, default=0, help="wait up to N seconds for the next message; exit 3 if none")
+    i.add_argument("--state-dir", default=default_state_dir())
+    i.set_defaults(func=cmd_inbox)
+    a = sub.add_parser("ack", help="tell the phone Muse has read a message (read_by_muse)")
+    a.add_argument("id")
+    a.add_argument("--state-dir", default=default_state_dir())
+    a.set_defaults(func=cmd_ack)
     g = sub.add_parser("gen-token", help="print a random token")
     g.set_defaults(func=cmd_gen_token)
     args = ap.parse_args(argv)

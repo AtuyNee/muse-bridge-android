@@ -242,3 +242,63 @@ causes an early tap.
 out when a step has no expected text. Scores ≥ **0.40** stay candidates. Acting needs the
 risk-tier threshold: navigation 0.65, normal 0.75, risky 0.90 **and** matching text. A user
 threshold can only make a step stricter.
+
+## 9. Session discussion channel (dock ↔ daemon ↔ Muse)
+
+A two-way thread lives inside the continuous session dock on the phone. The path is
+**Muse Bridge overlay ↔ bridge daemon ↔ the Muse process**. No browser or muse.ai page is ever
+opened. The physical link is the normal daemon connection: adb reverse, SSH tunnel,
+VPN/Tailscale, or a configured daemon host. Phones that support it advertise the capability `messages`.
+
+### Message model (`engine/Messages.kt`)
+- Types: `info`, `question` (needs certainty), `data_request` (needs data or a special instruction),
+  `quick_choice` (options; each option may carry `plan`, the label of an action plan Muse
+  prepared in advance), and `affirmation` (an action plan to confirm).
+- Fields: `id`, `thread`, `dir` (`muse_to_user`/`user_to_muse`), `type`, `text`, `options`, `urgent`,
+  `created_at`, `status`, `reply_to`, `context` {`target`, `storyboard`, `step`, `phase`}.
+- Status only moves forward: `queued_locally` → `delivered_to_daemon` → `read_by_muse`. Incoming
+  questions end as `replied` or `timed_out`, and messages can also end as `failed`. `read_by_muse`
+  is set **only** by an explicit `msg_ack {read:true}`.
+- **A timeout or an ignored question means no action.** The question becomes `timed_out`, can no
+  longer be answered, and the session stays paused/waiting at its safe point. Nothing guesses.
+- Nothing from the screen is attached: no screenshots and no field values (passwords are never
+  read). The context is session metadata only.
+- The thread is persisted on the phone, so the queue survives process death (MIUI).
+
+### Wire messages
+| Direction | Message | Meaning |
+|---|---|---|
+| daemon → phone | `msg_send {id, thread, msg_type, text, options?, urgent?, timeout_s?, context?}` | Shown in the dock panel. Urgent opens the compact panel and never takes over the whole screen |
+| phone → daemon | `event msg_delivered {id, thread}` | The phone stored it; the daemon removes it from its outbox |
+| phone → daemon | `event msg_reply {id, reply_id, thread, type, text, choice?, choice_label?, plan?, timestamp, context}` | User answer. `id` is the question id |
+| phone → daemon | `event msg_user {id, thread, text, timestamp, context}` | A message or instruction the user started from the dock |
+| phone → daemon | `event msg_timeout {id, thread, action:"none"}` | An unanswered question expired. Nothing was done |
+| daemon → phone | `msg_ack {id, read:false}` | Sent automatically by the daemon when it queues a reply/user message → `delivered_to_daemon` |
+| daemon → phone | `msg_ack {id, read:true}` | Explicit read by the Muse process (`bridge_daemon.py ack <id>`) → `read_by_muse` |
+
+Offline: the phone keeps unacknowledged outgoing messages as `queued_locally` and resends all of them
+in creation order whenever the bridge authenticates. The daemon dedupes by id. The daemon keeps its
+own persistent outbox and read-ack queue (`~/.muse-bridge/messages.json`) and flushes them when the phone connects.
+Older phones and daemons ignore these types (unknown `event` kinds are already ignored),
+so existing messages are unchanged.
+
+### Daemon CLI (talks to the running `serve` over a mode-600 unix socket in the state dir)
+```
+bridge_daemon.py msg "text" [--type info|question|data|choice|affirmation] [--options a,b,c] [--urgent] [--timeout N] [--wait]
+bridge_daemon.py inbox [--wait N]
+bridge_daemon.py ack <id>
+```
+- `msg --wait` prints the reply JSON. Exit codes: `0` replied/sent, `3` timed out (no action), `4` daemon not
+  running (queued in the state file and sent when `serve` starts), `2` error.
+- `inbox` prints and consumes the queued spontaneous user messages. `--wait N` waits for the next one and exits `3` if none arrives.
+- `ack <id>` marks the message `read_by_muse` on the phone. If the phone is offline, the ack is queued.
+- State dir: `--state-dir` or `MUSE_BRIDGE_STATE`, default `~/.muse-bridge`.
+
+### Token honesty
+- **No Muse tokens are used** by local bridge and daemon work: the overlay, the dock, queueing and delivery, acks,
+  capture, keyframe matching, the auto runner, gestures, affirmations that carry a prepared plan, and local execution.
+- **Muse account tokens/limit are used** only when the Muse process actually reads a message and
+  thinks, decides, or replies. (Claude Code building this app uses a separate Claude subscription limit.)
+- The design keeps Muse calls to a minimum. Events are batched in the queue and read with one `inbox` call. The phone keeps
+  local state summaries in `context`. Quick-choice/affirmation options carry prepared plans, so a tap can be carried out
+  without new inference. Muse is needed only for unknown or risky situations or real discussion.

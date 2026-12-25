@@ -65,8 +65,17 @@ object Protocol {
             "run_mode" -> Msg.RunMode(o.str("id"), o.str("storyboard").also { require(it.isNotEmpty()) { "run_mode needs storyboard" } },
                 o.int("max_steps", 200).coerceIn(1, 2000))
             "stop_mode" -> Msg.StopMode(o.str("id"))
+            "session_cmd" -> Msg.SessionCmd(o.str("id"), o.str("command").also { require(it in Msg.SessionCmd.COMMANDS) { "unknown session command" } },
+                o.strOrNull("target"), o.strOrNull("storyboard"))
             "screenshot" -> Msg.Screenshot(o.str("id").also { require(it.isNotEmpty()) { "screenshot needs id" } },
                 DaemonScreenshot.clampWidth(o.int("max_width", DaemonScreenshot.DEFAULT_WIDTH)))
+            "msg_send" -> Msg.MsgSend(
+                id = o.str("id").also { require(it.isNotEmpty()) { "msg_send needs id" } },
+                thread = o.str("thread"), msgType = o.str("msg_type", o.str("kind", "info")), text = o.str("text"),
+                options = o.list("options").mapNotNull { MsgOption.fromAny(it) }, urgent = o.bool("urgent", false),
+                timeoutS = o.intOrNull("timeout_s")?.coerceIn(5, 86_400), context = o.obj("context")
+            )
+            "msg_ack" -> Msg.MsgAck(o.str("id").also { require(it.isNotEmpty()) { "msg_ack needs id" } }, o.bool("read", false))
             // phone → daemon
             "hello" -> Msg.Hello(o.str("device"), o.str("app_version"), o.str("proof"), o.int("protocol", VERSION), o.strList("capabilities"))
             "state" -> Msg.State(o.str("id"), o.str("package"), o.obj("tree"), o.bool("paused", false), o.bool("allowed", true), o.strOrNull("note"))
@@ -160,6 +169,14 @@ sealed class Msg {
         override val type = "run_mode"
         override fun body() = mapOf("id" to id, "storyboard" to storyboard, "max_steps" to maxSteps)
     }
+    /** Session control from the daemon (session_start/stop/capture/mark/teach/shadow/run/pause). */
+    data class SessionCmd(val id: String, val command: String, val target: String? = null, val storyboard: String? = null) : Msg() {
+        override val type = "session_cmd"
+        override fun body() = mapOf("id" to id, "command" to command, "target" to target, "storyboard" to storyboard)
+        companion object {
+            val COMMANDS = setOf("start", "stop", "capture", "mark", "teach", "shadow", "run", "pause", "resume", "status")
+        }
+    }
     data class StopMode(val id: String) : Msg() {
         override val type = "stop_mode"
         override fun body() = mapOf("id" to id)
@@ -168,6 +185,19 @@ sealed class Msg {
     data class Screenshot(val id: String, val maxWidth: Int = DaemonScreenshot.DEFAULT_WIDTH) : Msg() {
         override val type = "screenshot"
         override fun body() = mapOf("id" to id, "max_width" to maxWidth)
+    }
+
+    /** Discussion message from Muse for the session dock (see engine/Messages.kt). */
+    data class MsgSend(val id: String, val thread: String, val msgType: String, val text: String, val options: List<MsgOption> = emptyList(),
+                       val urgent: Boolean = false, val timeoutS: Int? = null, val context: JObj? = null) : Msg() {
+        override val type = "msg_send"
+        override fun body() = mapOf("id" to id, "thread" to thread, "msg_type" to msgType, "text" to text,
+            "options" to options.map { it.toMap() }, "urgent" to urgent, "timeout_s" to timeoutS, "context" to context)
+    }
+    /** Daemon ack of a phone message: delivered to the daemon queue, or [read] = explicitly read by the Muse process. */
+    data class MsgAck(val id: String, val read: Boolean = false) : Msg() {
+        override val type = "msg_ack"
+        override fun body() = mapOf("id" to id, "read" to read)
     }
 
     // ---- phone → daemon ----

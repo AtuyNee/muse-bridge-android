@@ -100,6 +100,8 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
         typeface = Typeface.MONOSPACE
     }
     private val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    /** Optional section between the message and the buttons (session message panel). */
+    val extra = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val lp = OverlayHost.params(gravity = gravity).apply {
         val m = Flat.dp(ctx, 8)
         x = 0; y = if (gravity == Gravity.TOP) Flat.dp(ctx, 32) else m
@@ -110,7 +112,17 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
     init {
         root.addView(title)
         root.addView(message)
+        root.addView(extra)
         root.addView(buttons)
+    }
+
+    /** Lets the panel take keyboard focus (free-text reply). Off again restores the app's keyboard/back. */
+    fun setFocusable(focusable: Boolean) {
+        val f = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        val want = if (focusable) lp.flags and f.inv() else lp.flags or f
+        if (want == lp.flags) return
+        lp.flags = want
+        if (shown) svc.overlays.update(root, lp)
     }
 
     fun setTitle(t: String) { title.text = "▌$t" }

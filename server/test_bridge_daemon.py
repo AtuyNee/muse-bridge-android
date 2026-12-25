@@ -509,5 +509,107 @@ class HandshakeHardeningTests(unittest.TestCase):
             sock.close()
 
 
+
+class MessageChannelTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp(prefix="mbq")
+        self.path = os.path.join(self.dir, "messages.json")
+
+    def test_builder_types_and_validation(self):
+        m = bd.msg_send_msg("Which level?", "choice", ["3", "4"], urgent=True, timeout_s=60)
+        self.assertEqual(m["msg_type"], "quick_choice")
+        self.assertEqual(m["options"], [{"label": "3"}, {"label": "4"}])
+        self.assertTrue(m["urgent"])
+        self.assertEqual(m["timeout_s"], 60)
+        self.assertEqual(bd.msg_send_msg("x", "data")["msg_type"], "data_request")
+        with self.assertRaises(ValueError):
+            bd.msg_send_msg("x", "choice")
+        with self.assertRaises(ValueError):
+            bd.msg_send_msg("  ")
+        with self.assertRaises(ValueError):
+            bd.msg_send_msg("x", "bogus")
+
+    def test_queue_persists_dedupes_and_keeps_order(self):
+        q = bd.MessageQueue(self.path)
+        self.assertTrue(q.add_event("msg_user", {"id": "u1", "text": "a"}, now=1))
+        self.assertFalse(q.add_event("msg_user", {"id": "u1", "text": "a"}, now=2))  # resend after reconnect
+        q.add_event("msg_user", {"id": "u2", "text": "b"}, now=3)
+        q.add_event("msg_reply", {"id": "m1", "reply_id": "r1", "text": "yes"}, now=4)
+        q2 = bd.MessageQueue(self.path)  # survives restart
+        self.assertEqual([i["id"] for i in q2.take(bd.is_user_message)], ["u1", "u2"])
+        self.assertEqual(q2.take(bd.is_user_message), [])
+        self.assertEqual(q2.take(bd.reply_matches("m1"))[0]["text"], "yes")
+        self.assertFalse(bd.MessageQueue(self.path).add_event("msg_user", {"id": "u1"}))  # still deduped
+
+    def test_wait_times_out_without_reply(self):
+        q = bd.MessageQueue(self.path)
+        t0 = time.monotonic()
+        self.assertEqual(q.wait_take(bd.reply_matches("m1"), 0.3), [])
+        self.assertGreaterEqual(time.monotonic() - t0, 0.25)
+
+    def test_end_to_end_with_phone(self):
+        import threading
+        daemon = bd.BridgeDaemon("127.0.0.1", 0, TOKEN, ping_interval=60)
+        hub = bd.MessageHub(daemon, bd.MessageQueue(self.path))
+        daemon.on_message = hub.handle
+        daemon.start()
+        ctl = bd.ControlServer(os.path.join(self.dir, "control.sock"), hub).start()
+        try:
+            # queued while the phone is offline, flushed on connect
+            out = bd.control_request(self.dir, {"op": "msg", "msg": bd.msg_send_msg("hello"), "wait": 0})
+            self.assertEqual(out["status"], "queued")
+            phone = FakePhone(daemon.port)
+            got = phone.recv_type("msg_send")
+            self.assertEqual(got["text"], "hello")
+            phone.send({"type": "event", "kind": "msg_delivered", "data": {"id": got["id"]}})
+            self.assertTrue(wait_until(lambda: not hub.mq.outbox))
+
+            # question with --wait answered by the phone
+            m = bd.msg_send_msg("Continue?", "choice", ["Yes", "No"], timeout_s=30)
+            res = {}
+            th = threading.Thread(target=lambda: res.update(bd.control_request(self.dir, {"op": "msg", "msg": m, "wait": 5})))
+            th.start()
+            q = phone.recv_type("msg_send")
+            phone.send({"type": "event", "kind": "msg_reply", "data": {"id": q["id"], "reply_id": "r1", "choice": 0, "text": "Yes"}})
+            ack = phone.recv_type("msg_ack")
+            self.assertEqual(ack, {"type": "msg_ack", "id": "r1", "read": False})
+            th.join(5)
+            self.assertEqual(res["status"], "replied")
+            self.assertEqual(res["reply"]["choice"], 0)
+
+            # spontaneous user instruction -> delivered ack, inbox, explicit read ack
+            phone.send({"type": "event", "kind": "msg_user", "data": {"id": "u9", "text": "skip level 2"}})
+            self.assertEqual(phone.recv_type("msg_ack")["read"], False)
+            box = bd.control_request(self.dir, {"op": "inbox", "wait": 2})
+            self.assertEqual([x["id"] for x in box["messages"]], ["u9"])
+            self.assertEqual(bd.control_request(self.dir, {"op": "ack", "id": "u9"})["status"], "sent")
+            self.assertEqual(phone.recv_type("msg_ack"), {"type": "msg_ack", "id": "u9", "read": True})
+
+            # phone-side timeout ends the wait as timed_out (no action)
+            m2 = bd.msg_send_msg("Risky?", "question", timeout_s=5)
+            res2 = {}
+            th2 = threading.Thread(target=lambda: res2.update(bd.control_request(self.dir, {"op": "msg", "msg": m2, "wait": 5})))
+            th2.start()
+            q2 = phone.recv_type("msg_send")
+            phone.send({"type": "event", "kind": "msg_timeout", "data": {"id": q2["id"], "action": "none"}})
+            th2.join(5)
+            self.assertEqual(res2["status"], "timed_out")
+            phone.close()
+        finally:
+            ctl.stop()
+            daemon.stop()
+
+    def test_cli_offline_queue_and_exit_codes(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bd.main(["msg", "hi", "--state-dir", self.dir]), bd.EXIT_OFFLINE)
+            self.assertEqual(bd.main(["msg", "x", "--type", "choice", "--state-dir", self.dir]), 2)
+            self.assertEqual(bd.main(["ack", "u1", "--state-dir", self.dir]), 0)
+        q = bd.MessageQueue(self.path)
+        self.assertEqual([o["text"] for o in q.outbox], ["hi"])
+        self.assertEqual(q.acks, ["u1"])
+
 if __name__ == "__main__":
     unittest.main()

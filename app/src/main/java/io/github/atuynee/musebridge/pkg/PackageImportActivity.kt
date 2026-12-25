@@ -145,6 +145,14 @@ class PackageImportActivity : Activity() {
                 status.addView(Flat.button(this, tr("imp.open_sandbox", g.name)) {
                     startActivity(Intent(this, PreviewSandboxActivity::class.java).putExtra(PreviewSandboxActivity.EXTRA_ID, g.id))
                 })
+                // Continue in the same session: adopt the installed mode and go back to the target app with the dock.
+                status.addView(Flat.button(this, tr("session.use_in_session", g.name), Flat.Kind.PRIMARY) {
+                    val err = io.github.atuynee.musebridge.session.SessionController.adopt(this, g.id, "package_installed")
+                    if (err != null) Flat.toast(this, err) else {
+                        io.github.atuynee.musebridge.session.SessionController.returnToTarget(this)
+                        finish()
+                    }
+                })
             }
             status.addView(Flat.button(this, tr("common.done"), Flat.Kind.QUIET) { finish() })
             parsed = null

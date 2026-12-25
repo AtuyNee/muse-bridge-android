@@ -82,6 +82,18 @@ class StoryboardListActivity : Activity() {
             Flat.button(this, tr("sb.import_image")) { importImage(g.id) }
         ))
         c.addView(Flat.row(this,
+            Flat.button(this, tr("session.start_with")) {
+                val target = io.github.atuynee.musebridge.session.SessionController.defaultTarget(this)
+                val err = if (target.isEmpty()) tr("session.allow_none")
+                    else io.github.atuynee.musebridge.session.SessionController.start(this, target, g.id)
+                if (err != null) Flat.toast(this, err)
+                else io.github.atuynee.musebridge.session.SessionController.returnToTarget(this)
+            },
+            Flat.button(this, tr("title.share")) {
+                startActivity(Intent(this, io.github.atuynee.musebridge.pkg.ShareActivity::class.java).putExtra("storyboard_id", g.id))
+            }
+        ))
+        c.addView(Flat.row(this,
             Flat.button(this, tr("sb.open_sandbox"), Flat.Kind.PRIMARY) {
                 startActivity(Intent(this, PreviewSandboxActivity::class.java).putExtra(PreviewSandboxActivity.EXTRA_ID, g.id))
             },

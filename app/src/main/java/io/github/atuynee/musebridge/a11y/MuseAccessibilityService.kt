@@ -40,6 +40,7 @@ class MuseAccessibilityService : AccessibilityService() {
         overlays = OverlayHost(this)
         instance = this
         BridgeHub.log("accessibility service connected")
+        io.github.atuynee.musebridge.session.SessionController.restore(this)
         BridgeHub.changed()
     }
 

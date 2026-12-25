@@ -25,6 +25,8 @@ class CommandRouter(ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val settings = BridgeSettings(app)
 
+    init { io.github.atuynee.musebridge.session.MessageCenter.attach(app) }
+
     fun handle(msg: Msg) {
         when (msg) {
             is Msg.Ping -> BridgeHub.send(Msg.Pong(msg.id))
@@ -55,6 +57,9 @@ class CommandRouter(ctx: Context) {
                 BridgeHub.send(Msg.RunResult(msg.id, "", if (had) "stopping" else "idle", 0, if (had) "stop requested" else "no mode running"))
             }
             is Msg.Screenshot -> main.post { daemonScreenshot(msg) }
+            is Msg.MsgSend -> io.github.atuynee.musebridge.session.MessageCenter.incoming(app, msg)
+            is Msg.MsgAck -> io.github.atuynee.musebridge.session.MessageCenter.acked(app, msg.id, msg.read)
+            is Msg.SessionCmd -> main.post { io.github.atuynee.musebridge.session.SessionController.command(app, msg.command, msg.target, msg.storyboard) }
             is Msg.Pause -> main.post { Safety.setPaused(app, true, "daemon: ${msg.reason}", byUser = false) }
             is Msg.Resume -> main.post { Safety.setPaused(app, false, "daemon", byUser = false) }
             is Msg.Stop -> main.post { Safety.remoteStop(app, msg.reason) }
@@ -86,6 +91,7 @@ class CommandRouter(ctx: Context) {
         val shown = AffirmationOverlay.show(app, a) { choice, label, status, detail ->
             BridgeHub.log("affirm ${a.id} → $status ${label ?: ""}")
             BridgeHub.send(Msg.AffirmResult(a.id, choice, label, status, detail))
+            io.github.atuynee.musebridge.session.SessionController.note(app, "affirm_$status", tr("session.affirmed", label ?: status))
         }
         if (!shown) {
             BridgeHub.send(Msg.AffirmResult(a.id, null, null, "failed", "no overlay available (enable accessibility or overlay permission)"))

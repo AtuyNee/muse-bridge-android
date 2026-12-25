@@ -65,7 +65,16 @@ class KeyframeEditorActivity : Activity() {
         canvasPanel.addView(mark, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Flat.dp(this, 420)))
         val regionInfo = Flat.caption(this, "")
         canvasPanel.addView(regionInfo)
-        canvasPanel.addView(Flat.button(this, tr("kf.clear"), Flat.Kind.QUIET) { mark.clear() })
+        canvasPanel.addView(Flat.row(this,
+            Flat.button(this, tr("kf.undo_point")) { mark.undo() },
+            Flat.button(this, tr("kf.close_poly")) { if (!mark.closePolygon()) Flat.toast(this, tr("kf.draw_first")) }))
+        lateinit var rectBtn: android.widget.Button
+        rectBtn = Flat.button(this, tr("kf.rect_off")) {
+            mark.edit.rectMode = !mark.edit.rectMode
+            rectBtn.text = tr(if (mark.edit.rectMode) "kf.rect_on" else "kf.rect_off")
+        }
+        canvasPanel.addView(Flat.row(this, rectBtn, Flat.button(this, tr("kf.clear"), Flat.Kind.QUIET) { mark.clear() }))
+        canvasPanel.addView(Flat.caption(this, tr("kf.edit_help")))
         if (frame == null) {
             canvasPanel.addView(Flat.status(this, false, tr("kf.no_frame")))
             if (editStep != null && editStep!!.frameFile == null) {
@@ -114,7 +123,7 @@ class KeyframeEditorActivity : Activity() {
         fun refreshRegion() {
             val p = mark.polygon
             if (p.size < 3) {
-                regionInfo.text = tr("kf.draw_hint")
+                regionInfo.text = tr("kf.draw_hint") + "  " + tr("kf.points", p.size)
                 return
             }
             val b = Polygon.bounds(p)
@@ -130,7 +139,7 @@ class KeyframeEditorActivity : Activity() {
         actions.addView(Flat.button(this, if (editStep == null) tr("kf.save_new") else tr("kf.save_changes"), Flat.Kind.PRIMARY) {
             save(name.text.toString(), expected.text.toString())
         })
-        actions.addView(Flat.button(this, tr("common.cancel"), Flat.Kind.QUIET) { finish() })
+        actions.addView(Flat.button(this, tr("common.cancel"), Flat.Kind.QUIET) { leave() })
     }
 
     private fun save(name: String, expectedText: String) {
@@ -177,7 +186,16 @@ class KeyframeEditorActivity : Activity() {
             return
         }
         BridgeHub.log("storyboard ${h.graph.name}: saved step ${step.name} (v${h.current.version})")
-        Flat.toast(this, tr("kf.saved_version", h.current.version))
+        Flat.toast(this, tr("kf.saved_version", h.current.version, h.graph.steps.size))
+        io.github.atuynee.musebridge.session.SessionController.onMarked(this, storyboardId, step.id, h.graph.steps.size)
+        leave()
+    }
+
+    /** Session flow: go back to the target app (dock still alive) instead of the dashboard. */
+    private fun leave() {
+        if (intent.getBooleanExtra(EXTRA_RETURN_TO_TARGET, false)) {
+            io.github.atuynee.musebridge.session.SessionController.returnToTarget(this)
+        }
         finish()
     }
 
@@ -187,5 +205,6 @@ class KeyframeEditorActivity : Activity() {
         const val EXTRA_STEP = "step"
         const val MODE_CAPTURE = "capture"
         const val MODE_EDIT = "edit"
+        const val EXTRA_RETURN_TO_TARGET = "return_to_target"
     }
 }

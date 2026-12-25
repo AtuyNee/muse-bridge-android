@@ -10,7 +10,6 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import io.github.atuynee.musebridge.engine.NPoint
-import io.github.atuynee.musebridge.engine.Polygon
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
 
@@ -27,8 +26,10 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
     var marker: NPoint? = null
         set(v) { field = v; invalidate() }
 
-    private val pts = mutableListOf<NPoint>()
-    val polygon: List<NPoint> get() = pts.toList()
+    /** Pure point logic (tap adds a point, drag appends a stroke; DOWN never erases). */
+    val edit = io.github.atuynee.musebridge.engine.PolygonEdit(64)
+    val polygon: List<NPoint> get() = edit.points
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.INK; style = Paint.Style.FILL }
 
     private val dst = RectF()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -43,13 +44,15 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
     private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.INK; textSize = Flat.dp(ctx, 14).toFloat() }
 
     fun setPolygon(p: List<NPoint>) {
-        pts.clear()
-        pts.addAll(p)
+        edit.set(p)
         invalidate()
     }
 
-    fun clear() {
-        pts.clear()
+    fun clear() { edit.clear(); changed() }
+    fun undo() { edit.undo(); changed() }
+    fun closePolygon(): Boolean = edit.close().also { changed() }
+
+    private fun changed() {
         invalidate()
         onChanged?.invoke()
     }
@@ -67,6 +70,7 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
         dst.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
         canvas.drawBitmap(b, null, dst, bmpPaint)
         canvas.drawRect(dst, frame)
+        val pts = edit.points
         if (pts.size >= 2) {
             val path = Path()
             pts.forEachIndexed { i, p ->
@@ -74,10 +78,14 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
                 val y = dst.top + p.y.toFloat() * dst.height()
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            path.close()
-            canvas.drawPath(path, fill)
+            if (pts.size >= 3) {
+                path.close()
+                canvas.drawPath(path, fill)
+            }
             canvas.drawPath(path, stroke)
         }
+        val r = Flat.dp(context, 3).toFloat()
+        pts.forEach { p -> canvas.drawCircle(dst.left + p.x.toFloat() * dst.width(), dst.top + p.y.toFloat() * dst.height(), r, dot) }
         marker?.let { m ->
             val x = dst.left + m.x.toFloat() * dst.width()
             val y = dst.top + m.y.toFloat() * dst.height()
@@ -92,24 +100,23 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
         if (!editable || bitmap == null || dst.width() <= 0f) return false
         val nx = ((e.x - dst.left) / dst.width()).toDouble().coerceIn(0.0, 1.0)
         val ny = ((e.y - dst.top) / dst.height()).toDouble().coerceIn(0.0, 1.0)
+        val p = NPoint(nx, ny)
+        val w = maxOf(dst.width(), 1f).toDouble()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                pts.clear()
-                pts.add(NPoint(nx, ny))
+                edit.down(p)
             }
-            MotionEvent.ACTION_MOVE -> {
-                val last = pts.lastOrNull()
-                val minStep = 4.0 / maxOf(dst.width(), 1f)
-                if (last == null || Math.hypot(nx - last.x, ny - last.y) > minStep) pts.add(NPoint(nx, ny))
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_MOVE -> edit.move(p, slop = 12.0 / w, minStep = 4.0 / w)
+            MotionEvent.ACTION_UP -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
-                val simplified = Polygon.simplify(pts, 64)
-                pts.clear()
-                pts.addAll(simplified)
+                edit.up(p)
                 onChanged?.invoke()
                 performClick()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                edit.cancel()
             }
         }
         invalidate()

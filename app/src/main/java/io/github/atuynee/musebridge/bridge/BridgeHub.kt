@@ -39,10 +39,15 @@ object BridgeHub {
     /** Last layout snapshot captured locally (for the Layout viewer). */
     @Volatile var lastLayoutJson: String? = null
 
+    /** Called (on the client thread) right after authentication succeeds: e.g. flush queued messages. */
+    private val connectedHooks = CopyOnWriteArrayList<() -> Unit>()
+    fun onConnected(h: () -> Unit) { if (h !in connectedHooks) connectedHooks.add(h) }
+
     fun setConn(c: Conn, detail: String = "") {
         conn = c
         connDetail = detail
         log("bridge: ${c.label}${if (detail.isNotEmpty()) " ($detail)" else ""}")
+        if (c == Conn.CONNECTED) connectedHooks.forEach { runCatching { it() } }
     }
 
     fun log(text: String) {
@@ -71,6 +76,9 @@ object BridgeHub {
         if (conn != Conn.CONNECTED) return false
         return c.send(msg)
     }
+
+    /** Session state event (phone → daemon), pushed on every session change. */
+    fun sendSession(state: Map<String, Any?>): Boolean = send(Msg.Event("session", state))
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
