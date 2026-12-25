@@ -50,6 +50,14 @@ sealed class WaitCondition {
     }
 
     companion object {
+        /**
+         * Devices without screenshots (Android 8–10) can never observe "frame stable"; waiting on
+         * it would always time out. There, "no loading indicator" (accessibility only) stands in.
+         * Keyframe conditions are kept: without a frame they stay unmet, so nothing acts blind.
+         */
+        fun withoutFrames(conditions: List<WaitCondition>): List<WaitCondition> =
+            conditions.map { if (it is FrameStable) LoadingGone else it }.distinct()
+
         fun fromJson(o: JObj): WaitCondition = when (val c = o.str("cond")) {
             "keyframe_visible" -> KeyframeVisible(o.str("step"), o.num("min_score", 0.65))
             "keyframe_gone" -> KeyframeGone(o.str("step"), o.num("max_score", SimilarityEngine.CANDIDATE_FLOOR))

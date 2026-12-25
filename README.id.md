@@ -24,7 +24,7 @@ menyetujui aksi dengan satu ketukan.
 
 - **Layout viewer**: tangkap pohon layout aplikasi mana pun (lewat tombol melayang) dan lihat persis apa yang akan diterima daemon. Anda bisa menyalinnya, atau mengirimnya ke daemon secara manual.
 - **Storyboards**: tangkap layar (Android 11+) atau impor gambar tangkapan layar, gambar poligon bebas, lalu pilih instruksi (*ketuk tengah / tunggu muncul / tunggu hilang / jangan pernah diketuk / tekan Back / tanya pengguna*), tingkat risiko, ambang, dan teks yang diharapkan. Storyboard bisa dilihat daftarnya dan dihapus.
-- **Teach mode**: lapisan transparan merekam ketukan, geseran, atau tahanan Anda beserta konteksnya (crop di sekitar jari, teks aksesibilitas terdekat, layar sebelum dan sesudah), lalu meneruskan gestur yang sama ke aplikasi di bawahnya. Langkah-langkah dirangkai menjadi graf storyboard dengan pra/pasca-kondisi, dan waktu yang dibutuhkan tiap layar untuk stabil dicatat agar batas tunggu bisa dipelajari.
+- **Teach mode**: lapisan transparan merekam ketukan, geseran, atau tahanan Anda beserta konteksnya (crop di sekitar jari, teks aksesibilitas terdekat, layar sebelum dan sesudah), lalu meneruskan gestur yang sama ke aplikasi di bawahnya. Hanya aplikasi di allowlist yang direkam; di aplikasi lain sentuhan diteruskan tanpa merekam apa pun. Langkah-langkah dirangkai menjadi graf storyboard dengan pra/pasca-kondisi, dan waktu yang dibutuhkan tiap layar untuk stabil dicatat agar batas tunggu bisa dipelajari.
 - **Preview sandbox**:
   - daftar langkah yang menampilkan keyframe dan wilayah, data tangkapan, aksi yang direncanakan, kondisi, dan skor tiap langkah
   - **replay** di atas rekaman
@@ -39,7 +39,7 @@ menyetujui aksi dengan satu ketukan.
 - **ADB fallback setup**: langkah Wireless debugging, perintah pemulihan, dan catatan status manual.
 - **Allowlist & pause**: pilih aplikasi mana yang boleh dibaca atau diotomatisasi, plus jeda global.
 - **Backup / Restore**: ekspor semua data aplikasi ke satu zip ber-checksum lewat pemilih file sistem. Isinya: pengaturan, allowlist, storyboard beserta template dan frame, graf teach mode, riwayat versi, dan daftar paket terpasang.
-  - Restore memvalidasi format dan setiap checksum, menampilkan pratinjau, lalu baru menanyakan **Merge** atau **Replace**.
+  - Restore memvalidasi format dan setiap checksum, menampilkan pratinjau, lalu baru menanyakan **Merge** atau **Replace**. Restore tidak pernah mematikan jeda global, dan pratinjau memberi peringatan bila Replace akan menyalakan "allow all apps".
   - Token pairing tidak ikut kecuali Anda mencentang *Include pairing token*. Dalam hal itu token dienkripsi dengan passphrase Anda (PBKDF2 + AES-256-GCM).
 - **Share / Import**: ekspor satu storyboard sebagai paket `.musebridge` (manifest berisi nama/penulis/versi/lisensi/checksum, graf, dan templatenya). Bagikan lewat share sheet Android atau simpan ke file.
   - Pratinjau ekspor menampilkan setiap teks dan gambar; *Strip captured texts* menghapus teks layar.
@@ -163,6 +163,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
   - Aksi yang didukung: Click, LongPress, Swipe dengan titik akhir tetap, tombol Back/Home, InputText, StartApp, StopTask, DoNothing.
   - Yang tidak didukung: ColorMatch, pengenal neural network, pengenal/aksi Custom, StopApp (butuh root), kode tombol lain, MultiSwipe, dan banyak field penyetelan. Node-node ini diimpor sebagai langkah *tanya pengguna* yang ditandai jelas dan dicantumkan di laporan impor, tidak pernah dibuang diam-diam.
   - Paket resource MaaEnd/MAA yang nyata bergantung pada kode kustom dan akan terimpor dengan banyak langkah unsupported. Belum ada yang diuji di perangkat.
+- Di Android 8–10 (tanpa tangkapan layar), langkah keyframe tidak bisa dikenali saat run langsung, dan penantian "frame stable" diganti dengan "tidak ada indikator loading".
 - Runner otomatis masih baru dan belum diverifikasi di perangkat. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.
 - Restore backup bekerja per storyboard utuh: merge memilih salinan yang lebih baru per id dan tidak menggabungkan langkah satu per satu. Jika passphrase hilang, token harus di-pairing ulang.
 - Unduhan paket lewat `http://` diizinkan tetapi ditandai tidak terenkripsi. Sertakan SHA-256 yang diharapkan saat memasang dari URL.

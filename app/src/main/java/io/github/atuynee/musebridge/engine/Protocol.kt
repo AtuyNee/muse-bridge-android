@@ -58,7 +58,7 @@ object Protocol {
                 id = o.str("id"),
                 url = o.strOrNull("url")?.takeIf { it.isNotBlank() },
                 dataB64 = o.strOrNull("data_b64")?.takeIf { it.isNotBlank() },
-                sha256 = o.strOrNull("sha256")?.lowercase(),
+                sha256 = o.strOrNull("sha256")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
                 note = o.str("note")
             ).also { require(it.url != null || it.dataB64 != null) { "install_package needs url or data_b64" } }
             "list_modes" -> Msg.ListModes(o.str("id"))

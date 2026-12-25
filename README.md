@@ -24,7 +24,7 @@ a single tap.
 
 - **Layout viewer**: capture the layout tree of any app (via a floating button) and see exactly what the daemon would receive. You can copy it, or send it to the daemon by hand.
 - **Storyboards**: capture a screen (Android 11+) or import a screenshot image, draw a freeform polygon, then choose an instruction (*tap center / wait until appears / wait until gone / never tap / press Back / ask user*), a risk tier, a threshold and the expected text. You can list and delete storyboards.
-- **Teach mode**: a transparent overlay records your tap, swipe or hold together with its context (a crop around your finger, the nearest accessibility text, the screen before and after), then passes the same gesture to the app underneath. The steps chain into a storyboard graph with pre/post conditions, and the time each screen takes to settle is recorded so wait bounds can be learned.
+- **Teach mode**: a transparent overlay records your tap, swipe or hold together with its context (a crop around your finger, the nearest accessibility text, the screen before and after), then passes the same gesture to the app underneath. Only allowlisted apps are recorded; in other apps the touch is passed on without capturing anything. The steps chain into a storyboard graph with pre/post conditions, and the time each screen takes to settle is recorded so wait bounds can be learned.
 - **Preview sandbox**:
   - a step list showing each step's keyframe and region, captured data, planned action, conditions and score
   - **replay** over the recording
@@ -39,7 +39,7 @@ a single tap.
 - **ADB fallback setup**: Wireless debugging steps, recovery commands, and manual status notes.
 - **Allowlist & pause**: choose which apps may be read or automated, plus a global pause.
 - **Backup / Restore**: export all app data (settings, allowlist, storyboards with templates and frames, teach-mode graphs, version history, installed-package list) to one checksummed zip through the system file picker.
-  - Restore validates the format and every checksum, shows a preview, and only then asks **Merge** or **Replace**.
+  - Restore validates the format and every checksum, shows a preview, and only then asks **Merge** or **Replace**. A restore never turns the global pause off, and the preview warns if Replace would enable "allow all apps".
   - The pairing token is excluded unless you tick *Include pairing token*; it is then encrypted with your passphrase (PBKDF2 + AES-256-GCM).
 - **Share / Import**: export one storyboard as a `.musebridge` package (manifest with name/author/version/license/checksum, the graph and its templates) and share it via the Android share sheet or save it to a file.
   - The export preview lists every text and image; *Strip captured texts* removes on-screen text.
@@ -163,6 +163,7 @@ The app does not request SMS, contacts, location, camera or microphone.
   - Supported actions: Click, LongPress, Swipe with a fixed end, Back/Home keys, InputText, StartApp, StopTask, DoNothing.
   - Not supported: ColorMatch, neural-network recognisers, Custom recognisers/actions, StopApp (needs root), other key codes, MultiSwipe and many tuning fields. These are imported as clearly marked *ask user* steps and listed in the import report, never silently dropped.
   - Real MaaEnd/MAA resource packs depend on custom code and will import with many unsupported steps. None have been tested on a device yet.
+- On Android 8–10 (no screenshots) keyframe steps cannot be recognised live, and "frame stable" waits fall back to "no loading indicator".
 - The auto runner is new and unverified on devices. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.
 - Backups are restored whole-storyboard (merge picks the newer copy per id; it does not merge individual steps). A lost passphrase means the token must be re-paired.
 - Package downloads over `http://` are allowed but flagged as unencrypted. Supply an expected SHA-256 when installing from a URL.

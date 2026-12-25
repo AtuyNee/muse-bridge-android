@@ -258,7 +258,7 @@ object PackageUrls {
      *  https://github.com/OWNER/REPO            → https://github.com/OWNER/REPO/archive/HEAD.zip
      *  https://github.com/OWNER/REPO/tree/REF   → …/archive/REF.zip
      * Direct .zip / .musebridge / release-asset URLs are returned unchanged.
-     * Only https is accepted, except http to loopback/LAN for a local daemon (flagged insecure).
+     * Only http(s) is accepted; plain http is allowed but flagged as unencrypted in the preview.
      */
     fun resolve(url: String): String {
         val u = url.trim()
@@ -273,5 +273,6 @@ object PackageUrls {
 
     fun isInsecure(url: String) = url.trim().startsWith("http://")
 
-    fun host(url: String): String = url.substringAfter("://").substringBefore('/').substringBefore('?')
+    /** Host for display, without any "user:password@" part a URL may carry. */
+    fun host(url: String): String = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@')
 }

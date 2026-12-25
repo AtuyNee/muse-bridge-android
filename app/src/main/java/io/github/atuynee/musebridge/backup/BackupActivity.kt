@@ -109,6 +109,7 @@ class BackupActivity : Activity() {
             "Storyboards: ${p.boards.size}\nInstalled packages: ${p.packages.size}\nAllowlist entries: $allow\n" +
                 "Daemon host: ${p.settings["host"] ?: "—"}:${p.settings["port"] ?: "—"}\n" +
                 "Pairing token: ${if (p.hasToken) "included (encrypted)" else "not included"}", mono = true, sizeSp = 13f))
+        BackupManager.warnings(this, p).forEach { preview.addView(Flat.status(this, false, it)) }
         p.boards.sortedBy { it.name }.forEach { b ->
             preview.addView(Flat.caption(this, "• ${b.name} [${b.source}] — ${b.steps} steps, ${b.versions} versions"))
         }

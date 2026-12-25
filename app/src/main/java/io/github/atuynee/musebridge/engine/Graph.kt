@@ -304,10 +304,33 @@ object GraphPatcher {
                     pre = s.pre.map { if (it is WaitCondition.KeyframeVisible && it.stepId == s.id) it.copy(minScore = op.value) else it }
                 )
                 is PatchOp.SetInstruction -> {
-                    val (pre, post) = Step.defaultConditions(s.id, op.value, s.threshold, s.text)
+                    var (pre, post) = Step.defaultConditions(s.id, op.value, s.threshold, s.text)
+                    if (s.cropFile == null) {
+                        // No keyframe image (imported OCR/text steps, no-screenshot devices): a
+                        // keyframe condition could never be met, so keep only observable ones.
+                        pre = pre.filterNot { it is WaitCondition.KeyframeVisible || it is WaitCondition.KeyframeGone }
+                        post = post.filterNot { it is WaitCondition.KeyframeVisible || it is WaitCondition.KeyframeGone }
+                    }
                     steps[i] = s.copy(instruction = op.value, pre = pre, post = post)
                 }
-                is PatchOp.SetText -> steps[i] = s.copy(text = op.value?.takeIf { it.isNotBlank() })
+                is PatchOp.SetText -> {
+                    // Text conditions follow the text: the old expected text must not stay required.
+                    val newText = op.value?.trim()?.takeIf { it.isNotEmpty() }
+                    val old = s.text
+                    fun swap(l: List<WaitCondition>) = l.mapNotNull { c ->
+                        when {
+                            c is WaitCondition.TextVisible && c.text == old -> newText?.let { WaitCondition.TextVisible(it) }
+                            c is WaitCondition.TextGone && c.text == old -> newText?.let { WaitCondition.TextGone(it) }
+                            else -> c
+                        }
+                    }.distinct()
+                    var pre = swap(s.pre)
+                    val acts = s.plannedAction() != null
+                    if (newText != null && acts && pre.none { it is WaitCondition.TextVisible && it.text == newText }) {
+                        pre = pre + WaitCondition.TextVisible(newText)
+                    }
+                    steps[i] = s.copy(text = newText, pre = pre, post = swap(s.post))
+                }
                 is PatchOp.SetRisk -> steps[i] = s.copy(risk = op.value)
                 is PatchOp.Rename -> steps[i] = s.copy(name = op.value)
                 is PatchOp.Move -> {
@@ -359,7 +382,8 @@ class GraphHistory(current: GraphVersion, previous: List<GraphVersion> = emptyLi
     /** Restores the previous graph as a new version (history stays linear). Returns false if none. */
     fun undo(nowMs: Long): Boolean {
         val prev = previous.removeLastOrNull() ?: return false
-        current = GraphVersion(current.version + 1, "undo → v${prev.version}", nowMs, prev.graph)
+        // updatedAt moves forward so "newer wins" (backup merge) sees the undo as the latest edit.
+        current = GraphVersion(current.version + 1, "undo → v${prev.version}", nowMs, prev.graph.copy(updatedAtMs = nowMs))
         return true
     }
 

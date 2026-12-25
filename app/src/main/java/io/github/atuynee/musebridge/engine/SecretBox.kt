@@ -15,6 +15,8 @@ import javax.crypto.spec.SecretKeySpec
  */
 object SecretBox {
     private const val ITERATIONS = 120_000
+    const val MIN_ITERATIONS = 1_000
+    const val MAX_ITERATIONS = 2_000_000
     private const val KDF = "PBKDF2WithHmacSHA256"
     private const val CIPHER = "AES/GCM/NoPadding"
 
@@ -36,10 +38,14 @@ object SecretBox {
     /** Throws IllegalArgumentException on a wrong passphrase or tampered data. */
     fun decrypt(passphrase: String, box: JObj): String {
         require(box.str("alg") == CIPHER && box.str("kdf") == KDF) { "unsupported encryption format" }
+        // The iteration count comes from the (untrusted) file: bound it so a crafted backup
+        // cannot freeze the app with billions of PBKDF2 rounds.
+        val iterations = box.int("iterations", ITERATIONS)
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "unsupported key-derivation cost ($iterations)" }
         val d = Base64.getDecoder()
         return try {
             val c = Cipher.getInstance(CIPHER)
-            c.init(Cipher.DECRYPT_MODE, key(passphrase, d.decode(box.str("salt")), box.int("iterations", ITERATIONS)),
+            c.init(Cipher.DECRYPT_MODE, key(passphrase, d.decode(box.str("salt")), iterations),
                 GCMParameterSpec(128, d.decode(box.str("iv"))))
             String(c.doFinal(d.decode(box.str("ct"))), Charsets.UTF_8)
         } catch (e: Exception) {

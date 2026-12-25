@@ -88,12 +88,13 @@ accessibility service is off.
 `action_result.status`: `ok`, `failed`, `blocked` (foreground app not allowlisted), `paused`,
 `expired` (plan TTL passed; nothing more runs), `cancelled` (pause/emergency stop).
 
-`install_result.status`: `installed`, `declined` (user tapped Cancel), `timeout` (no answer,
-**nothing installed**), `rejected` (checksum mismatch, SHA-256 differs from `sha256`, or no
+`install_result.status`: `installed`, `declined` (user tapped Cancel or Ignore), `timeout` (no
+answer, **nothing installed**), `superseded` (another question replaced the approval overlay;
+nothing installed), `rejected` (checksum mismatch, SHA-256 differs from `sha256`, or no
 installable mode), `failed` (download/format error or no overlay available).
 
-`run_result.status`: `done` (reached StopTask or the end), `declined` / `timeout` (user did not
-approve; nothing ran), `stopped` (user, daemon `stop_mode`, kill switch, or the user refused an ask-user step),
+`run_result.status`: `done` (reached StopTask or the end), `declined` / `timeout` / `superseded`
+(user did not approve; nothing ran), `stopped` (user, daemon `stop_mode`, kill switch, or the user refused an ask-user step),
 `escalated` (nothing recognisable for too long, or the screen did not settle), `blocked` (foreground app
 not allowlisted), `paused`, `max_steps`, `failed`; `stopping` / `idle` answer `stop_mode`.
 
@@ -101,6 +102,11 @@ not allowlisted), `paused`, `max_steps`, `failed`; `stopping` / `idle` answer `s
 `timeout` (no answer, **no action**), `dismissed` (user pressed Ignore, **no action**),
 `superseded` (a newer `affirm` replaced it), `failed`, or any action status above
 (`blocked`, `expired`, `paused`, …) when the option's plan was refused.
+
+Option plans keep their own `ttl_ms`, counted from when the phone **received** the `affirm`, so a
+plan with a TTL shorter than the question's `timeout_ms` can expire while the question is still on
+screen (the tap then reports `expired` and nothing runs). The reference daemon's `affirm_msg()`
+therefore raises every option plan's TTL to at least `timeout_ms + 10000`.
 
 ## 4. Action plans
 

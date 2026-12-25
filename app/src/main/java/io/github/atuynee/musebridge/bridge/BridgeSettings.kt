@@ -68,23 +68,17 @@ class BridgeSettings(ctx: Context) {
 
     /** Applies backup settings; [merge] keeps local values and only unions the allowlist / fills blanks. */
     fun importJson(o: Map<String, Any?>, merge: Boolean) {
-        fun s(k: String) = o[k] as? String
-        val list = (o["allowlist"] as? List<*>)?.mapNotNull { it as? String }?.toSet() ?: emptySet()
-        if (merge) {
-            allowlist = allowlist + list
-            if (host.isBlank()) s("host")?.let { host = it }
-            if (adbAddress.isBlank()) s("adb_address")?.let { adbAddress = it }
-            return
-        }
-        host = s("host") ?: ""
-        (o["port"] as? Number)?.toInt()?.takeIf { it in 1..65535 }?.let { port = it }
-        deviceLabel = s("device_label") ?: "phone"
-        paused = o["paused"] as? Boolean ?: false
-        allowAll = o["allow_all"] as? Boolean ?: false
-        allowlist = list
-        adbAddress = s("adb_address") ?: ""
-        adbStatus = (o["adb_status"] as? Number)?.toInt() ?: 0
-        adbNotes = s("adb_notes") ?: ""
+        // Rules live in RestorePolicy (unit tested): never unpauses, drops invalid app ids.
+        val r = io.github.atuynee.musebridge.engine.RestorePolicy.settings(exportJson(), o, replace = !merge)
+        host = r["host"] as? String ?: ""
+        (r["port"] as? Number)?.toInt()?.takeIf { it in 1..65535 }?.let { port = it }
+        deviceLabel = r["device_label"] as? String ?: "phone"
+        paused = r["paused"] as? Boolean ?: paused
+        allowAll = r["allow_all"] as? Boolean ?: false
+        allowlist = (r["allowlist"] as? List<*>)?.mapNotNull { it as? String }?.toSet() ?: emptySet()
+        adbAddress = r["adb_address"] as? String ?: ""
+        adbStatus = (r["adb_status"] as? Number)?.toInt() ?: 0
+        adbNotes = r["adb_notes"] as? String ?: ""
     }
 
     val isConfigured: Boolean get() = host.isNotBlank() && token.isNotBlank() && port in 1..65535

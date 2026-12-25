@@ -122,7 +122,7 @@ class CommandRouter(ctx: Context) {
             PackageInstaller.summary(parsed) +
             "\nApps are NOT added to the allowlist; review the modes in the sandbox before running."
         main.post {
-            val shown = AffirmationOverlay.showLocal(app, question, listOf("Install", "Cancel"), 60_000) { choice ->
+            val shown = AffirmationOverlay.showLocal(app, question, listOf("Install", "Cancel"), 60_000) { choice, how ->
                 when (choice) {
                     0 -> thread(name = "mb-daemon-install2") {
                         try {
@@ -134,12 +134,19 @@ class CommandRouter(ctx: Context) {
                             reply("failed", "install error: ${e.message}", parsed)
                         }
                     }
-                    null -> reply("timeout", "no answer from the user", parsed)
+                    null -> noAnswer(how).let { (st, why) -> reply(st, why, parsed) }
                     else -> reply("declined", "user declined", parsed)
                 }
             }
             if (!shown) reply("failed", "no overlay available to ask the user (enable accessibility or overlay permission)", parsed)
         }
+    }
+
+    /** Result status when the approval overlay got no "yes": never treated as consent. */
+    private fun noAnswer(how: String): Pair<String, String> = when (how) {
+        "timeout" -> "timeout" to "no answer from the user"
+        "superseded" -> "superseded" to "another question replaced this approval"
+        else -> "declined" to "user ignored the question"
     }
 
     private fun listModes(): List<Map<String, Any?>> {
@@ -168,9 +175,10 @@ class CommandRouter(ctx: Context) {
         val q = "The agent wants to run mode \"${g.name}\" (${g.steps.size} steps, max ${m.maxSteps} actions)." +
             (if (unsupported > 0) "\n$unsupported unsupported step(s) will stop and ask you." else "") +
             "\nYou can stop it any time from the AUTO RUN panel or the notification."
-        val shown = AffirmationOverlay.showLocal(app, q, listOf("Run", "Cancel"), 45_000) { choice ->
+        val shown = AffirmationOverlay.showLocal(app, q, listOf("Run", "Cancel"), 45_000) { choice, how ->
             if (choice != 0) {
-                BridgeHub.send(Msg.RunResult(m.id, m.storyboard, if (choice == null) "timeout" else "declined", 0, "user did not approve"))
+                val (st, why) = if (choice == null) noAnswer(how) else "declined" to "user declined"
+                BridgeHub.send(Msg.RunResult(m.id, m.storyboard, st, 0, "$why; nothing ran"))
                 return@showLocal
             }
             AutoRunner(svc, m.storyboard, m.maxSteps, onProgress = { BridgeHub.log("mode ${g.name}: $it") }) { status, steps, detail ->

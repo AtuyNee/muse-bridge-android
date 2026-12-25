@@ -111,6 +111,19 @@ data class ActionPlan(
 
     fun describe(): String = if (actions.isEmpty()) "(no action)" else actions.joinToString(" → ") { it.describe() }
 
+    /**
+     * Checks made before action [index] runs, in order. Returns (status, detail) to stop with,
+     * or null to go on. Completion wins over expiry: a plan whose last action finished after the
+     * TTL ran fully and reports "ok"; an unfinished one never runs late.
+     */
+    fun gate(index: Int, cancelled: Boolean, paused: Boolean, nowMs: Long): Pair<String, String>? = when {
+        cancelled -> "cancelled" to "stopped by user"
+        index >= actions.size -> "ok" to ""
+        paused -> "paused" to "automation is paused"
+        isExpired(nowMs) -> "expired" to "plan expired (ttl ${ttlMs}ms); not executed late"
+        else -> null
+    }
+
     fun toJson(): Map<String, Any?> = linkedMapOf(
         "id" to id, "ttl_ms" to ttlMs, "actions" to actions.map { it.toJson() }
     )

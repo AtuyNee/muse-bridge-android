@@ -73,8 +73,8 @@ templates/<crop>.png    template crops referenced by steps
 ```
 
 Export removes the recorded full frames, "after" frames, scores, the version history, the install
-source notes and (optional, *Strip captured texts*) all captured on-screen text, text conditions and
-input-text values. Learned transition timings are kept (they are just durations). Tokens,
+source notes and (optional, *Strip captured texts*) all captured on-screen text, text conditions,
+input-text values and step names that quote captured text (renamed to "Step N (instruction)"). Learned transition timings are kept (they are just durations). Tokens,
 host settings and the allowlist are never part of a share package. The export preview lists every
 text and image that will be included. On import, the user sees the steps and capabilities first,
 and the package installs as a new storyboard with its own id.
@@ -141,10 +141,13 @@ The *Run mode (auto)* button (sandbox) and daemon `run_mode` run a mode MaaFrame
 
 1. Observe the screen and check the current candidates (the entry, then the `next` list) in order.
    The first recognised one is executed.
-2. If none is recognised within the learned bound: try the `interrupt` nodes (and return to the
-   same candidates after they finish), then `on_error`. If those fail too, stop with `escalated`
-   and do not act.
-3. After an action, wait for the post-condition (frame stable / keyframe change), then continue
+2. If none is recognised within the learned bound: first any *ask user* candidate without a
+   precondition (typically an `UNSUPPORTED` import, which therefore never pre-empts a real
+   candidate), then the `interrupt` nodes (returning to the same candidates after they finish),
+   then `on_error`. If those fail too, stop with `escalated` and do not act. The watchdog
+   (45 s of nothing recognised, reset at every switch) is only a backstop behind this.
+3. After an action, wait for the post-condition (frame stable / keyframe change; on Android 8–10,
+   which cannot take screenshots, "no loading indicator" replaces "frame stable"), then continue
    with that node's `next`. `StopTask` or a node without `next` ends the run with `done`.
 
 Every action is gated by: the global pause, the kill switch, the allowlist (actions only inside
@@ -179,7 +182,11 @@ packages/installed.json         installed-package metadata
   graph and refuses unexpected paths. It then shows a preview (storyboards, packages, allowlist size,
   host, whether a token is included) before asking **Merge** or **Replace**.
   * **Merge** keeps your data. Backup storyboards are added; on the same id the newer one wins. The allowlist is unioned.
-  * **Replace** (asks for confirmation) makes storyboards, settings and the package list exactly the backup's.
+  * **Replace** (asks for confirmation) makes storyboards, settings and the package list exactly the backup's,
+    with two safety exceptions: a restore **never turns the global pause off**, and invalid
+    allowlist entries are dropped. If Replace would switch on "allow all apps", the preview says so in red.
+  * The pairing token stays as it is unless the backup contains it and you enter the passphrase.
+  * A running auto run or teach session is stopped before the storyboard folder is swapped.
   * Restored files are written to a staging folder and swapped in. A wrong passphrase aborts before anything changes.
 * Backups are refused by Share / Import and Packages, and share/maa packages are refused by Restore.
 

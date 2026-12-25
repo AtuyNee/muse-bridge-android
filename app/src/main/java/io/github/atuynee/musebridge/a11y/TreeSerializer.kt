@@ -138,7 +138,8 @@ object TreeSerializer {
     }
 
     fun findEditable(root: AccessibilityNodeInfo, target: String?): AccessibilityNodeInfo? {
-        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable && target == null) return it }
+        // Never a password field, even when it has input focus.
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable && !it.isPassword && target == null) return it }
         var found: AccessibilityNodeInfo? = null
         walk(root, 0) { n ->
             if (found != null || !n.isEditable || n.isPassword) return@walk

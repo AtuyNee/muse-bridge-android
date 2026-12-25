@@ -107,11 +107,13 @@ object AffirmationOverlay {
 
     /**
      * Local yes/no style question with no action plans (used for "install this package?" and
-     * "run this mode?" approvals). [onChoice] gets the option index, or null on timeout/ignore.
+     * "run this mode?" approvals). [onChoice] gets the option index (null when there was no
+     * answer) and the overlay status: "chosen", "timeout", "dismissed" (Ignore) or "superseded"
+     * (a newer question replaced it). Anything but "chosen" must be treated as "no".
      */
-    fun showLocal(ctx: Context, question: String, options: List<String>, timeoutMs: Long, onChoice: (Int?) -> Unit): Boolean {
+    fun showLocal(ctx: Context, question: String, options: List<String>, timeoutMs: Long, onChoice: (Int?, String) -> Unit): Boolean {
         val a = Msg.Affirm("local" + System.nanoTime(), question, options.map { io.github.atuynee.musebridge.engine.AffirmOption(it, null) }, timeoutMs)
-        return show(ctx, a) { choice, _, status, _ -> onChoice(if (status == "chosen") choice else null) }
+        return show(ctx, a) { choice, _, status, _ -> if (status == "chosen") onChoice(choice, status) else onChoice(null, status) }
     }
 
     private fun choose(a: Msg.Affirm, i: Int) {

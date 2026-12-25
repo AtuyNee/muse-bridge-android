@@ -136,6 +136,8 @@ class StepByStep(
     private var lastPreOk = false
     private var checkedAt = 0L
     private var running = false
+    /** Set by Stop; a pending post-condition wait must not bring the panel back afterwards. */
+    private var stopped = false
     private lateinit var svc: MuseAccessibilityService
     private lateinit var panel: FloatingPanel
     private lateinit var observer: LiveObserver
@@ -147,6 +149,7 @@ class StepByStep(
         }
         val s = CaptureFlow.requireService(activity) ?: return
         svc = s
+        stopped = false
         observer = LiveObserver(s)
         panel = FloatingPanel(s)
         panel.setTitle("STEP-BY-STEP")
@@ -177,7 +180,7 @@ class StepByStep(
     private fun render(msg: String) {
         if (index >= graph.steps.size) {
             panel.setMessage("All ${graph.steps.size} steps done.\n$msg")
-            panel.setButtons("Close" to { panel.hide() })
+            panel.setButtons("Close" to { stop() })
             return
         }
         val s = step
@@ -188,10 +191,16 @@ class StepByStep(
             "Check" to { check() },
             "Approve & run" to { approve() },
             "Skip step" to { advance(); clearCheck(); render("Skipped.") },
-            "Stop" to { panel.hide() }
+            "Stop" to { stop() }
         )
         alternatives.take(3).forEach { id -> buttons.add("Go to ${graph.step(id)?.name?.take(18) ?: id}" to { jump(id) }) }
         panel.setButtons(*buttons.toTypedArray())
+    }
+
+    private fun stop() {
+        stopped = true
+        running = false
+        panel.hide()
     }
 
     private fun clearCheck() {
@@ -267,8 +276,10 @@ class StepByStep(
         running = true
         panel.hide() // keep the panel out of the gesture's way
         main.postDelayed({
+            if (stopped) return@postDelayed
             svc.executor.perform(a) { ok, detail ->
                 val dispatched = System.currentTimeMillis()
+                if (stopped) return@perform
                 if (!ok) {
                     running = false
                     panel.show()
@@ -282,9 +293,18 @@ class StepByStep(
 
     private fun waitPost(s: Step, dispatched: Long) {
         val bound = graph.waitBounds().boundFor(s.id)
-        val tracker = ConditionTracker(s.post, dispatched, bound)
+        val post = if (ScreenGrabber.supported) s.post else io.github.atuynee.musebridge.engine.WaitCondition.withoutFrames(s.post)
+        val tracker = ConditionTracker(post, dispatched, bound)
         fun poll() {
-            observer.observe(s.post.any { it is io.github.atuynee.musebridge.engine.WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
+            if (stopped) return
+            if (BridgeSettings(activity).paused) {
+                running = false
+                panel.show()
+                render("Automation was paused while waiting; stopped.")
+                return
+            }
+            observer.observe(post.any { it is io.github.atuynee.musebridge.engine.WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
+                if (stopped) return@observe
                 when (tracker.update(obs)) {
                     WaitStatus.SATISFIED -> {
                         val took = System.currentTimeMillis() - dispatched

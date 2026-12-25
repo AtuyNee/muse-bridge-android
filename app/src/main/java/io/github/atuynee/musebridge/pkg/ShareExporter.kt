@@ -36,24 +36,9 @@ object ShareExporter {
         return Draft(clean, clean.steps.mapNotNull { it.text }, clean.steps.count { it.cropFile != null })
     }
 
-    fun sanitize(g: StoryboardGraph, stripTexts: Boolean): StoryboardGraph = g.copy(
-        source = "share",
-        packageId = null,
-        // Install notes can name local files/URLs; keep only importer findings.
-        report = g.report.filterNot { it.startsWith("INFO: installed from") || it.startsWith("WARN: downloaded over") },
-        steps = g.steps.map { s ->
-            val keepText = !stripTexts
-            s.copy(
-                frameFile = null, afterFile = null, lastScore = null,
-                text = if (keepText) s.text else null,
-                pre = if (keepText) s.pre else s.pre.filterNot { it.isTextCondition() },
-                post = if (keepText) s.post else s.post.filterNot { it.isTextCondition() },
-                gesture = if (!keepText && s.gesture is Action.SetText) null else s.gesture
-            )
-        }
-    )
-
-    private fun WaitCondition.isTextCondition() = this is WaitCondition.TextVisible || this is WaitCondition.TextGone
+    /** Rules live in [io.github.atuynee.musebridge.engine.ShareSanitizer] (unit tested). */
+    fun sanitize(g: StoryboardGraph, stripTexts: Boolean): StoryboardGraph =
+        io.github.atuynee.musebridge.engine.ShareSanitizer.sanitize(g, stripTexts)
 
     fun build(ctx: Context, graphId: String, author: String, license: String, version: String, stripTexts: Boolean): Pair<ByteArray, PackageManifest> {
         val store = StoryboardStore(ctx)

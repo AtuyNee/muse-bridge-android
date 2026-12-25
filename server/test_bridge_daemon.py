@@ -350,5 +350,50 @@ class DaemonTests(unittest.TestCase):
             bd.BridgeDaemon("127.0.0.1", 0, "")
 
 
+class ReviewFixTests(unittest.TestCase):
+    def test_affirm_option_plans_outlive_the_question(self):
+        p = bd.plan([bd.back()], ttl_ms=5_000)
+        m = bd.affirm_msg("Go back?", [("Back", p), ("Skip", None)], timeout_ms=60_000)
+        self.assertEqual(m["options"][0]["plan"]["ttl_ms"], 70_000)
+        self.assertIsNone(m["options"][1]["plan"])
+        self.assertEqual(p["ttl_ms"], 5_000)  # caller's plan is not mutated
+        long_ttl = bd.plan([bd.back()], ttl_ms=200_000)
+        self.assertEqual(bd.affirm_msg("q", [("x", long_ttl)], 15_000)["options"][0]["plan"]["ttl_ms"], 200_000)
+
+    def test_verify_proof_never_raises(self):
+        self.assertFalse(bd.verify_proof(TOKEN, "n", "é" * 64))
+        self.assertFalse(bd.verify_proof(TOKEN, "n", 12345))
+        self.assertFalse(bd.verify_proof(TOKEN, "n", None))
+        self.assertTrue(bd.verify_proof(TOKEN, "n", bd.make_proof(TOKEN, "n")))
+
+    def test_inbox_is_bounded(self):
+        d = bd.BridgeDaemon("127.0.0.1", 0, TOKEN)
+        for i in range(bd.MAX_INBOX + 50):
+            d._dispatch({"type": "event", "kind": "window_changed", "data": {"n": i}})
+        self.assertLessEqual(d.inbox.qsize(), bd.MAX_INBOX)
+        self.assertEqual(d.inbox.get_nowait()["data"]["n"], 50)  # oldest were dropped
+
+
+class HandshakeHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self.daemon = bd.BridgeDaemon("127.0.0.1", 0, TOKEN, ping_interval=60).start()
+
+    def tearDown(self):
+        self.daemon.stop()
+
+    def test_non_ascii_proof_is_rejected_cleanly(self):
+        sock = socket.create_connection(("127.0.0.1", self.daemon.port), timeout=5)
+        rfile = sock.makefile("rb")
+        try:
+            self.assertEqual(bd.decode(rfile.readline())["type"], "challenge")
+            sock.sendall(bd.encode({"type": "hello", "device": "t", "proof": "é" * 64, "protocol": 1}))
+            self.assertEqual(bd.decode(rfile.readline())["type"], "auth_error")
+            self.assertEqual(rfile.readline(), b"")  # connection closed, not left hanging
+            self.assertFalse(self.daemon.connected)
+        finally:
+            rfile.close()
+            sock.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -45,6 +45,8 @@ class OverlayHost(private val svc: AccessibilityService) {
         views.toList().forEach { remove(it) }
     }
 
+    fun contains(v: View): Boolean = v in views
+
     companion object {
         fun params(
             width: Int = ViewGroup.LayoutParams.MATCH_PARENT,
@@ -126,13 +128,13 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
     }
 
     fun show(): Boolean {
-        if (shown) return true
+        // removeAll() (kill switch / pause) may have removed the window behind our back.
+        if (shown && svc.overlays.contains(root)) return true
         shown = svc.overlays.add(root, lp)
         return shown
     }
 
     fun hide() {
-        if (!shown) return
         svc.overlays.remove(root)
         shown = false
     }

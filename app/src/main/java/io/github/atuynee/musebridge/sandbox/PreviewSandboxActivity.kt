@@ -382,7 +382,8 @@ class PreviewSandboxActivity : Activity() {
                 store.loadBitmap(id, s.afterFile)?.let { after ->
                     val ma = SandboxLogic.engine.match(tpl, BitmapUtil.toRaster(after, 192))
                     line += "\n    after action: own keyframe %.2f (%s)".format(ma.score, if (ma.score < m.score - 0.1) "screen changed" else "still similar")
-                    val next = g.steps.getOrNull(i + 1)
+                    // Follow the graph (branching/imported modes), not list order.
+                    val next = g.successors(s.id).firstOrNull()?.let { g.step(it) }
                     val nextTpl = next?.let { store.template(id, it)?.copy(text = null) }
                     if (next != null && nextTpl != null) {
                         val mn = SandboxLogic.engine.match(nextTpl, BitmapUtil.toRaster(after, 192))

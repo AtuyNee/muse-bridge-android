@@ -34,25 +34,27 @@ class StoryboardStore(ctx: Context) {
             .mapNotNull { load(it.name)?.graph }
             .sortedByDescending { it.updatedAtMs }
 
-    @Synchronized
     fun load(id: String): GraphHistory? {
-        val f = File(File(root, safe(id)), "graph.json")
-        if (!f.exists()) return null
-        return try {
-            GraphHistory.fromJson(Json.parseObject(f.readText()))
-        } catch (e: Exception) {
-            null
+        return synchronized(LOCK) {
+            val f = File(File(root, safe(id)), "graph.json")
+            if (!f.exists()) return null
+            return try {
+                GraphHistory.fromJson(Json.parseObject(f.readText()))
+            } catch (e: Exception) {
+                null
+            }
         }
     }
 
-    @Synchronized
     fun save(h: GraphHistory) {
-        val d = dir(h.graph.id)
-        val tmp = File(d, "graph.json.tmp")
-        tmp.writeText(Json.stringify(h.toJson()))
-        if (!tmp.renameTo(File(d, "graph.json"))) {
-            File(d, "graph.json").writeText(tmp.readText())
-            tmp.delete()
+        return synchronized(LOCK) {
+            val d = dir(h.graph.id)
+            val tmp = File(d, "graph.json.tmp")
+            tmp.writeText(Json.stringify(h.toJson()))
+            if (!tmp.renameTo(File(d, "graph.json"))) {
+                File(d, "graph.json").writeText(tmp.readText())
+                tmp.delete()
+            }
         }
     }
 
@@ -65,12 +67,13 @@ class StoryboardStore(ctx: Context) {
     }
 
     /** Saves a complete graph (e.g. from an installed package) as a new storyboard with fresh history. */
-    @Synchronized
     fun saveNew(graph: StoryboardGraph, note: String): GraphHistory {
-        val now = System.currentTimeMillis()
-        val h = GraphHistory(io.github.atuynee.musebridge.engine.GraphVersion(1, note, now, graph.copy(updatedAtMs = now)))
-        save(h)
-        return h
+        return synchronized(LOCK) {
+            val now = System.currentTimeMillis()
+            val h = GraphHistory(io.github.atuynee.musebridge.engine.GraphVersion(1, note, now, graph.copy(updatedAtMs = now)))
+            save(h)
+            return h
+        }
     }
 
     fun writeFile(id: String, name: String, bytes: ByteArray): String {
@@ -88,67 +91,74 @@ class StoryboardStore(ctx: Context) {
         File(root, safe(id)).deleteRecursively()
     }
 
-    @Synchronized
     fun addStep(id: String, step: Step, note: String): GraphHistory? {
-        val h = load(id) ?: return null
-        h.commit(h.graph.copy(steps = h.graph.steps + step), note, System.currentTimeMillis())
-        save(h)
-        return h
-    }
-
-    @Synchronized
-    fun replaceStep(id: String, step: Step, note: String): GraphHistory? {
-        val h = load(id) ?: return null
-        h.commit(h.graph.copy(steps = h.graph.steps.map { if (it.id == step.id) step else it }), note, System.currentTimeMillis())
-        save(h)
-        return h
-    }
-
-    /** Applies a patch as a new version; returns (history, null) or (null, error). */
-    @Synchronized
-    fun applyPatch(id: String, ops: List<PatchOp>, note: String): Pair<GraphHistory?, String?> {
-        val h = load(id) ?: return null to "no storyboard '$id'"
-        return try {
-            h.applyPatch(ops, note, System.currentTimeMillis())
+        return synchronized(LOCK) {
+            val h = load(id) ?: return null
+            h.commit(h.graph.copy(steps = h.graph.steps + step), note, System.currentTimeMillis())
             save(h)
-            h to null
-        } catch (e: IllegalArgumentException) {
-            null to (e.message ?: "invalid patch")
+            return h
         }
     }
 
-    @Synchronized
-    fun undo(id: String): GraphHistory? {
-        val h = load(id) ?: return null
-        if (!h.undo(System.currentTimeMillis())) return null
-        save(h)
-        return h
+    fun replaceStep(id: String, step: Step, note: String): GraphHistory? {
+        return synchronized(LOCK) {
+            val h = load(id) ?: return null
+            h.commit(h.graph.copy(steps = h.graph.steps.map { if (it.id == step.id) step else it }), note, System.currentTimeMillis())
+            save(h)
+            return h
+        }
     }
 
-    @Synchronized
+    /** Applies a patch as a new version; returns (history, null) or (null, error). */
+    fun applyPatch(id: String, ops: List<PatchOp>, note: String): Pair<GraphHistory?, String?> {
+        return synchronized(LOCK) {
+            val h = load(id) ?: return null to "no storyboard '$id'"
+            return try {
+                h.applyPatch(ops, note, System.currentTimeMillis())
+                save(h)
+                h to null
+            } catch (e: IllegalArgumentException) {
+                null to (e.message ?: "invalid patch")
+            }
+        }
+    }
+
+    fun undo(id: String): GraphHistory? {
+        return synchronized(LOCK) {
+            val h = load(id) ?: return null
+            if (!h.undo(System.currentTimeMillis())) return null
+            save(h)
+            return h
+        }
+    }
+
     fun recordTiming(id: String, stepId: String, durationMs: Long) {
-        val h = load(id) ?: return
-        // Timing samples are measurements, not edits: update in place without a new version.
-        val updated = GraphHistory(h.current.copy(graph = h.graph.withTiming(stepId, durationMs)), h.versions.dropLast(1))
-        save(updated)
+        return synchronized(LOCK) {
+            val h = load(id) ?: return
+            // Timing samples are measurements, not edits: update in place without a new version.
+            val updated = GraphHistory(h.current.copy(graph = h.graph.withTiming(stepId, durationMs)), h.versions.dropLast(1))
+            save(updated)
+        }
     }
 
     /** Stores the latest replay/live scores per step (measurement, no new version). */
-    @Synchronized
     fun recordScores(id: String, scores: Map<String, Double>) {
-        val h = load(id) ?: return
-        val g = h.graph.copy(steps = h.graph.steps.map { s -> scores[s.id]?.let { s.copy(lastScore = it) } ?: s })
-        save(GraphHistory(h.current.copy(graph = g), h.versions.dropLast(1)))
+        return synchronized(LOCK) {
+            val h = load(id) ?: return
+            val g = h.graph.copy(steps = h.graph.steps.map { s -> scores[s.id]?.let { s.copy(lastScore = it) } ?: s })
+            save(GraphHistory(h.current.copy(graph = g), h.versions.dropLast(1)))
+        }
     }
 
     /** Restores an older version as a new version (history stays linear and undoable). */
-    @Synchronized
     fun restore(id: String, version: Int): GraphHistory? {
-        val h = load(id) ?: return null
-        val v = h.versions.firstOrNull { it.version == version } ?: return null
-        h.commit(v.graph, "restore v$version", System.currentTimeMillis())
-        save(h)
-        return h
+        return synchronized(LOCK) {
+            val h = load(id) ?: return null
+            val v = h.versions.firstOrNull { it.version == version } ?: return null
+            h.commit(v.graph, "restore v$version", System.currentTimeMillis())
+            save(h)
+            return h
+        }
     }
 
     fun saveBitmap(id: String, name: String, bmp: Bitmap, png: Boolean): String {
@@ -172,6 +182,13 @@ class StoryboardStore(ctx: Context) {
     private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9_.-]"), "_")
 
     companion object {
+        /**
+         * One lock for every StoryboardStore instance (activities, runner, teach mode and the
+         * daemon router each create their own), so read-modify-write updates never overwrite
+         * each other. Backup restore takes it while swapping the folder.
+         */
+        val LOCK = Any()
+
         fun newStepId(): String = "s" + java.lang.Long.toString(System.nanoTime() and 0xFFFFFFFFFL, 36)
     }
 }

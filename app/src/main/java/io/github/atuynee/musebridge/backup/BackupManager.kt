@@ -112,6 +112,29 @@ object BackupManager {
      */
     fun restore(ctx: Context, p: Parsed, replace: Boolean, passphrase: String?): String {
         val token = if (p.hasToken && !passphrase.isNullOrEmpty()) decryptToken(p, passphrase) else null
+        // Nothing may write storyboards while their folder is swapped.
+        io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("backup restore")
+        io.github.atuynee.musebridge.a11y.MuseAccessibilityService.instance?.teach?.let { t ->
+            android.os.Handler(android.os.Looper.getMainLooper()).post { t.stop() }
+        }
+        val (added, kept) = synchronized(StoryboardStore.LOCK) { swapStoryboards(ctx, p, replace) }
+        BridgeSettings(ctx).importJson(p.settings, merge = !replace)
+        if (token != null) BridgeSettings(ctx).token = token
+        val reg = PackageRegistry(ctx)
+        if (replace) reg.save(p.packages) else reg.save((reg.list().associateBy { it.id } + p.packages.associateBy { it.id }).values.toList())
+        val summary = "${if (replace) "Replaced" else "Merged"}: $added storyboard(s) restored" +
+            (if (kept > 0) ", $kept kept (local copy newer)" else "") +
+            ", settings ${if (replace) "replaced (pause never turned off)" else "merged"}" +
+            (if (token != null) ", token restored" else if (p.hasToken) ", token skipped" else "")
+        BridgeHub.log("backup restore: $summary")
+        return summary
+    }
+
+    /** Preview warnings for the settings part (e.g. Replace would enable "allow all apps"). */
+    fun warnings(ctx: Context, p: Parsed): List<String> =
+        io.github.atuynee.musebridge.engine.RestorePolicy.warnings(BridgeSettings(ctx).exportJson(), p.settings)
+
+    private fun swapStoryboards(ctx: Context, p: Parsed, replace: Boolean): Pair<Int, Int> {
         val store = StoryboardStore(ctx)
         val root = store.rootDir
         val staging = File(root.parentFile, "storyboards_restore").apply { deleteRecursively(); mkdirs() }
@@ -142,16 +165,7 @@ object BackupManager {
         } finally {
             staging.deleteRecursively()
         }
-        BridgeSettings(ctx).importJson(p.settings, merge = !replace)
-        if (token != null) BridgeSettings(ctx).token = token
-        val reg = PackageRegistry(ctx)
-        if (replace) reg.save(p.packages) else reg.save((reg.list().associateBy { it.id } + p.packages.associateBy { it.id }).values.toList())
-        val summary = "${if (replace) "Replaced" else "Merged"}: $added storyboard(s) restored" +
-            (if (kept > 0) ", $kept kept (local copy newer)" else "") +
-            ", settings ${if (replace) "replaced" else "merged"}" +
-            (if (token != null) ", token restored" else if (p.hasToken) ", token skipped" else "")
-        BridgeHub.log("backup restore: $summary")
-        return summary
+        return added to kept
     }
 
     private fun appVersion(ctx: Context): String = try {

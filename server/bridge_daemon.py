@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable, Optional
 PROTOCOL_VERSION = 1
 DEFAULT_PORT = 8765
 MAX_LINE_BYTES = 4 * 1024 * 1024
+MAX_INBOX = 2000  # oldest unread messages are dropped beyond this (console mode never drains it)
 SERVER_NAME = "muse-bridge-daemon"
 
 # --------------------------------------------------------------------------------------------
@@ -72,8 +73,12 @@ def make_proof(token: str, nonce: str) -> str:
     return hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def verify_proof(token: str, nonce: str, proof: str) -> bool:
-    return hmac.compare_digest(make_proof(token, nonce), str(proof))
+def verify_proof(token: str, nonce: str, proof: Any) -> bool:
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str, which would let a bad
+    # hello kill the handler thread instead of being rejected.
+    if not isinstance(proof, str):
+        return False
+    return hmac.compare_digest(make_proof(token, nonce).encode("ascii"), proof.encode("utf-8", "replace"))
 
 
 # --------------------------------------------------------------------------------------------
@@ -141,6 +146,12 @@ def affirm_msg(question: str, options: list[tuple[str, Optional[dict]]], timeout
                affirm_id: Optional[str] = None) -> dict:
     if not options:
         raise ValueError("affirm needs at least one option")
+    # An option plan expires ttl_ms after the phone receives it, i.e. while the question is still
+    # on screen. Keep every plan valid for the whole question window (+10 s), otherwise a late
+    # but legitimate tap would be refused as "expired".
+    min_ttl = int(timeout_ms) + 10_000
+    options = [(label, None if p is None else {**p, "ttl_ms": max(int(p.get("ttl_ms", 10_000)), min_ttl)})
+               for label, p in options]
     return {
         "type": "affirm",
         "id": affirm_id or next_id("a"),
@@ -436,6 +447,11 @@ class BridgeDaemon:
             self.last_status = msg
         elif t == "ping":
             self.send({"type": "pong", "id": msg.get("id", "")})
+        while self.inbox.qsize() >= MAX_INBOX:
+            try:
+                self.inbox.get_nowait()
+            except queue.Empty:
+                break
         self.inbox.put(msg)
         if self.on_message:
             try:

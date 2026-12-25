@@ -5,6 +5,7 @@ import android.os.Looper
 import io.github.atuynee.musebridge.a11y.FloatingPanel
 import io.github.atuynee.musebridge.a11y.LiveObserver
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
+import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.affirm.AffirmationOverlay
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
@@ -49,7 +50,9 @@ class AutoRunner(
     private var graph: StoryboardGraph = store.load(graphId)?.graph ?: StoryboardGraph(graphId, "missing")
     private val templates: Map<String, Template> = SandboxLogic.loadTemplates(store, graph)
     private val observer = LiveObserver(svc, SimilarityEngine(workWidth = 192), rasterWidth = 360)
-    private val watchdog = Watchdog(maxUnknownObservations = 30, maxUnknownMs = 20_000)
+    // Backstop only: it is reset whenever the candidate set changes, and its limit is above the
+    // longest learned wait bound (30 s), so interrupt / on_error fallbacks always get their turn.
+    private val watchdog = Watchdog(maxUnknownObservations = Int.MAX_VALUE, maxUnknownMs = 45_000)
     private val panel = FloatingPanel(svc)
 
     private var candidates: List<String> = emptyList()
@@ -104,18 +107,23 @@ class AutoRunner(
             observer.observe(needFrame, tpl) { obs, snap ->
                 done()
                 if (stopped) return@observe
-                val known = obs.copy(knownState = obs.knownState || steps.any { recognized(it, obs, snap.matches[it.id]) })
+                // "Ask user" steps without any precondition (typically UNSUPPORTED imports) always
+                // "match"; they must not pre-empt real candidates, so they are only a fallback.
+                val real = steps.filterNot { isUnconditionalAsk(it) }
+                val hit = real.firstOrNull { recognized(it, obs, snap.matches[it.id]) }
+                val known = obs.copy(knownState = obs.knownState || hit != null)
                 val wd = watchdog.observe(known)
                 if (wd is WatchdogStatus.Escalate) return@observe finish("escalated", wd.reason)
-                val hit = steps.firstOrNull { recognized(it, obs, snap.matches[it.id]) }
-                if (hit != null) {
-                    execute(hit, snap.matches[hit.id])
-                } else {
-                    waitOrFallback()
+                when {
+                    hit != null -> execute(hit, snap.matches[hit.id])
+                    real.isEmpty() && steps.isNotEmpty() -> execute(steps.first(), null)
+                    else -> waitOrFallback()
                 }
             }
         }
     }
+
+    private fun isUnconditionalAsk(s: Step) = s.instruction == Instruction.ASK_USER && s.pre.isEmpty()
 
     private fun recognized(s: Step, obs: Observation, m: MatchResult?): Boolean {
         val preOk = ConditionTracker(s.pre, obs.timeMs, 1).update(obs) == WaitStatus.SATISFIED
@@ -133,6 +141,9 @@ class AutoRunner(
             status("waiting for ${names(candidates)} (${waited / 1000}s/${bound / 1000}s)")
             main.postDelayed({ loop() }, 300)
             return
+        }
+        candidates.mapNotNull { graph.step(it) }.firstOrNull { isUnconditionalAsk(it) }?.let { ask ->
+            return execute(ask, null)
         }
         val p = parent
         if (p != null && !triedInterrupt) {
@@ -157,6 +168,7 @@ class AutoRunner(
         candidates = ids
         parent = from
         since = System.currentTimeMillis()
+        watchdog.reset()
         status("$why: ${names(ids)}")
         main.postDelayed({ loop() }, 200)
     }
@@ -166,7 +178,7 @@ class AutoRunner(
             Instruction.ASK_USER -> {
                 val q = "Mode \"${graph.name}\" needs you at \"${s.name}\"." + (s.note?.let { "\n$it" } ?: "")
                 status("asking the user: ${s.name}")
-                val shown = AffirmationOverlay.showLocal(svc, q, listOf("Done — continue", "Stop run"), 120_000) { choice ->
+                val shown = AffirmationOverlay.showLocal(svc, q, listOf("Done — continue", "Stop run"), 120_000) { choice, _ ->
                     if (choice == 0) afterStep(s) else finish("stopped", "user stopped at ${s.name}")
                 }
                 if (!shown) finish("failed", "cannot show the question overlay")
@@ -196,10 +208,11 @@ class AutoRunner(
 
     private fun waitPost(s: Step, dispatched: Long) {
         val bound = graph.waitBounds().boundFor(s.id)
-        val tracker = ConditionTracker(s.post, dispatched, bound)
+        val post = if (ScreenGrabber.supported) s.post else WaitCondition.withoutFrames(s.post)
+        val tracker = ConditionTracker(post, dispatched, bound)
         fun poll() {
             if (stopped) return
-            observer.observe(s.post.any { it is WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
+            observer.observe(post.any { it is WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
                 when (tracker.update(obs)) {
                     WaitStatus.SATISFIED -> {
                         store.recordTiming(graphId, s.id, System.currentTimeMillis() - dispatched)

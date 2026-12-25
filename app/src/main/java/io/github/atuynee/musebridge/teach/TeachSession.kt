@@ -44,6 +44,7 @@ class TeachSession(
     private val catcher = CatcherView()
     private val catcherLp = OverlayHost.fullScreenParams(touchable = true)
     private val observer = LiveObserver(svc)
+    private val settings = io.github.atuynee.musebridge.bridge.BridgeSettings(svc)
     private var lastFrame: Bitmap? = null
     private var busy = false
     private var capturing = true
@@ -82,6 +83,11 @@ class TeachSession(
             (if (capturing) "Pause capture" else "Resume capture") to {
                 capturing = !capturing
                 setTouchable(capturing)
+                if (capturing) {
+                    // The screen changed while touches passed through: the old frame is stale.
+                    lastFrame = null
+                    grabFrame { lastFrame = it }
+                }
                 refreshPanel(if (capturing) "Capturing again." else "Not recording; use the app normally.")
             },
             "Stop teach" to { stop() }
@@ -124,9 +130,13 @@ class TeachSession(
             durationMs >= 500 -> Instruction.HOLD to Action.Hold(nx.coerceIn(0.0, 1.0), ny.coerceIn(0.0, 1.0), durationMs.coerceIn(500, 5000))
             else -> Instruction.TAP_CENTER to Action.Tap(nx.coerceIn(0.0, 1.0), ny.coerceIn(0.0, 1.0))
         }
-        val nearText = svc.rootInActiveWindow?.let { TreeSerializer.nearestText(it, first.x.toInt(), first.y.toInt(), w, h) }
+        // Only allowlisted apps are recorded (privacy model); elsewhere the touch is just passed on.
+        val pkg = svc.foregroundPackage()
+        val record = settings.isPackageAllowed(pkg, svc.packageName)
+        val nearText = if (record) svc.rootInActiveWindow?.let { TreeSerializer.nearestText(it, first.x.toInt(), first.y.toInt(), w, h) } else null
         val before = lastFrame
-        refreshPanel("Recording ${instruction.label}… passing it to the app.")
+        refreshPanel(if (record) "Recording ${instruction.label}… passing it to the app (wait for \"Saved\")."
+        else "'$pkg' is not on the allowlist: passing the touch on, NOT recording.")
 
         // Replay the same stroke to the app underneath while the catcher is untouchable.
         setTouchable(false)
@@ -142,6 +152,16 @@ class TeachSession(
         svc.executor.stroke(path, strokeMs) { ok, detail ->
             val dispatchedAt = System.currentTimeMillis()
             if (!ok) BridgeHub.log("teach: forwarding failed: $detail")
+            if (!record) {
+                main.postDelayed({
+                    if (active) setTouchable(capturing)
+                    lastFrame = null
+                    if (active && settings.isPackageAllowed(svc.foregroundPackage(), svc.packageName)) grabFrame { lastFrame = it }
+                    refreshPanel("Not recorded ('$pkg' is not on the allowlist). Add it in Allowlist & pause to record it.")
+                    busy = false
+                }, 700)
+                return@stroke
+            }
             waitForSettle(dispatchedAt) { after, settleMs ->
                 if (active) setTouchable(capturing)
                 saveStep(instruction, gesture, nearText, before, after, settleMs, w, h)

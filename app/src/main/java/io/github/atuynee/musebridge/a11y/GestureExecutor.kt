@@ -37,12 +37,9 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
     ) {
         val gen = generation
         fun step(i: Int) {
-            if (gen != generation) return onDone("cancelled", "stopped by user", i)
-            if (settings.paused) return onDone("paused", "automation is paused", i)
-            if (plan.isExpired(System.currentTimeMillis())) {
-                return onDone("expired", "plan expired (ttl ${plan.ttlMs}ms); not executed late", i)
+            plan.gate(i, gen != generation, settings.paused, System.currentTimeMillis())?.let { (status, detail) ->
+                return onDone(status, detail, i)
             }
-            if (i >= plan.actions.size) return onDone("ok", "", i)
             val a = plan.actions[i]
             if (requireAllowlist && a !is Action.WaitFor && a !is Action.LaunchApp) {
                 val pkg = svc.foregroundPackage()
