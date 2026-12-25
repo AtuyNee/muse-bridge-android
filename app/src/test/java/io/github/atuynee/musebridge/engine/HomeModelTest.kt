@@ -9,8 +9,8 @@ class HomeModelTest {
     private fun h(
         a11y: Boolean = true, listed: Boolean = true, kill: Boolean = false, paused: Boolean = false, allowed: Boolean = true,
         session: Boolean = false, rec: RecState = RecState.OFF, tasks: Int = 0, recordings: Int = 0, options: Int = 0,
-        unread: Int = 0, configured: Boolean = false, connected: Boolean = false
-    ) = HomeInputs(a11y, listed, kill, paused, allowed, session, rec, tasks, recordings, options, unread, configured, connected)
+        unread: Int = 0, configured: Boolean = false, connected: Boolean = false, restarting: Boolean = false
+    ) = HomeInputs(a11y, listed, kill, paused, allowed, session, rec, tasks, recordings, options, unread, configured, connected, restarting)
 
     @Test fun oneBlockerAtATimeMostFundamentalFirst() {
         assertEquals(HomeBlocker.A11Y_OFF, HomeLogic.blocker(h(a11y = false, listed = false, allowed = false)))
@@ -18,6 +18,9 @@ class HomeModelTest {
         assertEquals(HomeBlocker.KILL_SWITCH, HomeLogic.blocker(h(kill = true, allowed = false)))
         assertEquals(HomeBlocker.NO_APPS, HomeLogic.blocker(h(allowed = false)))
         assertEquals(HomeBlocker.NONE, HomeLogic.blocker(h()))
+        // Enabled and only just disconnected (system rebinding): attention, not blocked.
+        assertEquals(HomeBlocker.NONE, HomeLogic.blocker(h(a11y = false, listed = true, restarting = true)))
+        assertEquals(Readiness.ATTENTION, HomeLogic.readiness(h(a11y = false, listed = true, restarting = true)))
     }
 
     @Test fun blockerOwnsThePrimaryAction() {

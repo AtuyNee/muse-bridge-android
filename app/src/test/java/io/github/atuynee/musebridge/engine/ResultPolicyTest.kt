@@ -234,6 +234,13 @@ class ResultPolicyTest {
         assertTrue(ResultPolicy.visible(ResultPolicy.timedOut(option(createdAt = 6_000), 26_000, false, "")!!, 26_001, 5_000))
     }
 
+    @Test fun resultHistoryRoundTripsThroughJson() {
+        val r = ResultPolicy.started("res_1", "Shadow", "executed", "Would run: Next", 1_000)
+        val back = ChoiceResult.fromMap(Json.parseObject(Json.stringify(r.toMap())))
+        assertEquals(r, back)
+        assertNull(ChoiceResult.fromMap(Json.parseObject("{}")))
+    }
+
     @Test fun resultWordsAndGlyphsAreTranslated() {
         val keys = ResultKind.entries.map { ResultPolicy.wordKey(it) } +
             ResultKind.entries.map { "handle.glyph_${ResultPolicy.glyph(it).name.lowercase()}" } +

@@ -34,6 +34,7 @@ import io.github.atuynee.musebridge.engine.tr
 object OptionCenter {
     private const val PREFS = "options"
     private const val KEY = "local"
+    private const val KEY_RESULTS = "results"
     private val main = Handler(Looper.getMainLooper())
     private val affirms = LinkedHashMap<String, Pair<ReadyOption, (Int?, String?, String, String) -> Unit>>()
     private val dismissed = HashSet<String>()
@@ -41,8 +42,36 @@ object OptionCenter {
     /** Last check/outcome per option id, shown on the option card ("Screen changed — nothing done"). */
     val notes = HashMap<String, String>()
     @Volatile private var ticking = false
-    /** Recent choice results (newest first, in memory only), shown temporarily on the edge handle. */
+    /**
+     * Recent choice/shadow/run results (newest first), shown temporarily on the edge handle and
+     * persisted so the rail history survives a process kill (MIUI) and can be reopened later.
+     * Labels/details are step and choice names only — never field contents or secrets.
+     */
     private var results: List<ChoiceResult> = emptyList()
+    @Volatile private var app: Context? = null
+
+    /** Remembers the app context and loads the persisted result history once. */
+    fun attach(ctx: Context) {
+        if (app != null) return
+        app = ctx.applicationContext
+        val raw = app!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RESULTS, null) ?: return
+        val loaded = runCatching {
+            (Json.parseObject(raw)["results"] as? List<*>)?.mapNotNull { io.github.atuynee.musebridge.engine.asObj(it)?.let { o -> ChoiceResult.fromMap(o) } }
+        }.getOrNull().orEmpty()
+        // A plan still "running" across a process kill did not report back: keep it in history
+        // as interrupted, but never revive the handle for it.
+        synchronized(this) {
+            results = loaded.map { if (it.kind == io.github.atuynee.musebridge.engine.ResultKind.RUNNING)
+                it.copy(kind = io.github.atuynee.musebridge.engine.ResultKind.FAILED, status = "interrupted", dismissed = true) else it }
+        }
+    }
+
+    private fun persistResults() {
+        val ctx = app ?: return
+        val snapshot = synchronized(this) { results }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_RESULTS, Json.stringify(mapOf("v" to 1, "results" to snapshot.map { it.toMap() }))).apply()
+    }
 
     fun resultHistory(): List<ChoiceResult> = synchronized(this) { results }
 
@@ -50,6 +79,20 @@ object OptionCenter {
 
     private fun putResult(r: ChoiceResult) {
         synchronized(this) { results = ResultPolicy.record(results, r) }
+        persistResults()
+        BridgeHub.log("result ${r.status}: ${r.label}")
+        // Machine-readable copy for the daemon log, so verification never depends on catching
+        // the strip in a screenshot. No screen contents, no secrets.
+        BridgeHub.send(Msg.Event("choice_result", mapOf(
+            "id" to r.optionId, "label" to r.label, "status" to r.status, "detail" to r.detail,
+            "started_at" to r.startedAt, "updated_at" to r.updatedAt)))
+    }
+
+    /** Shadow/run (and other local work) report into the same result strip + history. */
+    fun recordResult(ctx: Context, label: String, status: String, detail: String) {
+        attach(ctx)
+        putResult(ResultPolicy.started(BridgeHub.newId("res"), label, status, detail, System.currentTimeMillis()))
+        changed()
     }
 
     /** Rail open: keep visible results on screen while the user reads them. */
@@ -57,11 +100,13 @@ object OptionCenter {
         synchronized(this) {
             results = results.map { if (ResultPolicy.visible(it, now, finishedAt)) ResultPolicy.hold(it, now) else it }
         }
+        persistResults()
     }
 
     /** "Dismiss" on the result card: the tab goes back to normal (or away). */
     fun dismissResults() {
         synchronized(this) { results = ResultPolicy.dismissAll(results) }
+        persistResults()
         changed()
     }
 
@@ -78,6 +123,7 @@ object OptionCenter {
 
     /** Every unexpired option from every source (not filtered by app). */
     fun all(ctx: Context): List<ReadyOption> {
+        attach(ctx)
         val now = System.currentTimeMillis()
         val muse = MessageLogic.waiting(MessageCenter.store(ctx)).mapNotNull { OptionLogic.fromMessage(it) }
         val aff = synchronized(affirms) { affirms.values.map { it.first } }
@@ -96,6 +142,7 @@ object OptionCenter {
 
     /** `affirm` from the daemon: becomes a ready option (badge only, never a big panel). */
     fun addAffirm(ctx: Context, a: Msg.Affirm, onResult: (Int?, String?, String, String) -> Unit) {
+        attach(ctx)
         val o = OptionLogic.fromAffirm(a.id, a.question, a.options, a.timeoutMs, System.currentTimeMillis(), a.screen)
         synchronized(affirms) { affirms[a.id] = o to onResult }
         BridgeHub.log("affirm ${a.id}: ready option on the handle (${a.options.size} choice(s), ${a.timeoutMs / 1000}s)")
@@ -257,6 +304,7 @@ object OptionCenter {
         ids.forEach { finishAffirm(it, null, null, "dismissed", "dismissed by emergency stop") }
         inFlight.clear()
         synchronized(this) { results = emptyList() }
+        persistResults()
         stoppedAt = System.currentTimeMillis()
     }
 

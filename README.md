@@ -212,6 +212,8 @@ Ways to reach the daemon:
 - **Trusted LAN:** `--host 0.0.0.0` and the PC's LAN address, e.g. `192.0.2.10` (example address).
 - **Anywhere else:** an SSH tunnel or a VPN. The channel is authenticated but **not encrypted**.
 
+Why sessions feel slow, and which connection option actually makes them persistent (outbound daemon vs mDNS discovery vs in-app ADB/Shizuku): see [docs/CONNECTION.md](docs/CONNECTION.md).
+
 Console commands (`help` lists them all):
 
 ```

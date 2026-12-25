@@ -79,6 +79,7 @@ object ShadowMode {
     /** Colour steps outlined per check (each check also lists the rest in the panel). */
     private const val MAX_COLOR_MARKS = 3
 
+    /** From the sandbox screen: panel over whatever app the user opens next. */
     fun start(activity: Activity, graphId: String, onResult: (String) -> Unit) {
         val store = StoryboardStore(activity)
         val g = store.load(graphId)?.graph ?: return
@@ -87,7 +88,6 @@ object ShadowMode {
             return
         }
         val templates = SandboxLogic.loadTemplates(store, g)
-        // Keyframe steps and colour-only (ColorMatch) steps; anything else cannot be judged on a frame.
         val entries = ShadowPlan.entries(g, templates.keys)
         if (entries.isEmpty()) {
             onResult(tr("shadow.no_steps"))
@@ -96,65 +96,106 @@ object ShadowMode {
         var observer: LiveObserver? = null
         CaptureFlow.floating(activity, tr("shadow.title"), tr("shadow.msg"), tr("shadow.btn")) { svc, panel, done ->
             val obsr = observer ?: LiveObserver(svc).also { observer = it }
-            obsr.observe(true, templates) { obs, snap ->
-                done()
-                if (snap.error != null) {
-                    panel.setMessage(tr("shadow.error", snap.error))
-                    return@observe
-                }
-                val lines = mutableListOf<String>()
-                val judgements = mutableListOf<ShadowPlan.Judgement>()
-                for (e in entries) {
-                    val s = e.step
-                    val m = snap.matches[s.id]
-                    if (e.kind != ShadowPlan.Kind.COLOR && m == null) continue
-                    val j = ShadowPlan.judge(e, m, m?.let { SandboxLogic.engine.decide(it, s.risk, s.threshold) }, obs.frame)
-                    judgements.add(j)
-                    val kf = m?.let { "%.2f ".format(it.score) } ?: ""
-                    val checks = j.colors
-                    val col = when {
-                        e.colors.isEmpty() -> ""
-                        checks == null -> tr("shadow.color_noframe")
-                        else -> tr("shadow.color", checks.joinToString("; ") { it.describe() })
-                    }
-                    lines.add("${s.name}: $kf${if (j.acting) tr("shadow.act") else tr("shadow.no")}$col")
-                }
-                val (w, h) = svc.screenSize()
-                val b = ShadowPlan.best(judgements)
-                // Colour steps: outline each search area with its result (first few, to stay readable).
-                judgements.filter { !it.colors.isNullOrEmpty() }.take(MAX_COLOR_MARKS).forEach { j ->
-                    j.colors.orEmpty().forEach { c ->
-                        val r = c.condition.roi.clamped()
-                        val pct = "%.3f%%".format(c.fraction * 100)
-                        ShadowRegion.flash(svc, (r.left * w).toFloat(), (r.top * h).toFloat(), (r.right * w).toFloat(), (r.bottom * h).toFloat(),
-                            "${j.entry.step.name.take(20)} · ${if (c.matched) tr("shadow.matched") else tr("shadow.not_matched")} $pct", c.matched)
-                    }
-                    // Planned tap of every marked colour step (the chosen step gets the main marker below).
-                    if (j !== b) {
-                        val a = SandboxLogic.liveAction(j.entry.step, j.match)
-                        SandboxLogic.point(a)?.let { pt ->
-                            ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
-                                tr("shadow.plan", a?.describe() ?: ""), j.acting)
-                        }
-                    }
-                }
-                val summary = if (b == null) {
-                    tr("shadow.none")
-                } else {
-                    val a = SandboxLogic.liveAction(b.entry.step, b.match)
-                    val pt = SandboxLogic.point(a)
-                    if (pt != null) {
-                        ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
-                            tr(if (b.acting) "shadow.would_marker" else "shadow.candidate", a?.describe() ?: ""), b.acting)
-                    }
-                    val planned = a?.describe() ?: tr("common.observe")
-                    if (b.acting) tr("shadow.would_run", b.entry.step.name, planned)
-                    else tr("shadow.would_not", b.reason, b.entry.step.name, planned)
-                }
-                panel.setMessage(summary + "\n" + lines.take(6).joinToString("\n"))
-                onResult(tr("shadow.result", summary))
-                BridgeHub.log("shadow: $summary")
+            check(svc, panel, entries, templates, obsr, done) { summary, _ -> onResult(tr("shadow.result", summary)) }
+        }
+    }
+
+    /**
+     * From the edge handle, directly over the target app already in front: CHECK panel appears
+     * here (no detour through the sandbox activity, which MIUI may keep in the background).
+     * [onResult] gets the summary and whether a step would act; it also fires on failure, so
+     * the caller can always record a visible result.
+     */
+    fun startOver(svc: MuseAccessibilityService, graphId: String, onResult: (String, Boolean) -> Unit) {
+        val store = StoryboardStore(svc)
+        val g = store.load(graphId)?.graph
+        if (g == null) { onResult(tr("shadow.no_steps"), false); return }
+        if (!ScreenGrabber.supported) { onResult(tr("shadow.needs_shots", tr("shot.fallback")), false); return }
+        val templates = SandboxLogic.loadTemplates(store, g)
+        val entries = ShadowPlan.entries(g, templates.keys)
+        if (entries.isEmpty()) { onResult(tr("shadow.no_steps"), false); return }
+        val panel = FloatingPanel(svc)
+        panel.setTitle(tr("shadow.title"))
+        panel.setMessage(tr("shadow.msg"))
+        val cancel = tr("common.cancel")
+        val observer = LiveObserver(svc)
+        panel.setButtons(
+            tr("shadow.btn") to {
+                if (MuseAccessibilityService.instance !== svc) {
+                    panel.hide(); onResult(tr("shadow.error", "accessibility reconnected"), false)
+                } else panel.hiddenWhile { done -> check(svc, panel, entries, templates, observer, done, onResult) }
+            },
+            cancel to { panel.hide() },
+            quiet = setOf(cancel)
+        )
+        if (!panel.show()) {
+            BridgeHub.log("shadow panel could not be shown (window manager refused the overlay)")
+            onResult(tr("capture.panel_failed"), false)
+        }
+    }
+
+    private fun check(
+        svc: MuseAccessibilityService, panel: FloatingPanel,
+        entries: List<ShadowPlan.Entry>, templates: Map<String, Template>,
+        observer: LiveObserver, done: () -> Unit, onResult: (String, Boolean) -> Unit
+    ) {
+        observer.observe(true, templates) { obs, snap ->
+            done()
+            if (snap.error != null) {
+                panel.setMessage(tr("shadow.error", snap.error))
+                onResult(tr("shadow.error", snap.error), false)
+                return@observe
             }
+            val lines = mutableListOf<String>()
+            val judgements = mutableListOf<ShadowPlan.Judgement>()
+            for (e in entries) {
+                val st = e.step
+                val m = snap.matches[st.id]
+                if (e.kind != ShadowPlan.Kind.COLOR && m == null) continue
+                val j = ShadowPlan.judge(e, m, m?.let { SandboxLogic.engine.decide(it, st.risk, st.threshold) }, obs.frame)
+                judgements.add(j)
+                val kf = m?.let { "%.2f ".format(it.score) } ?: ""
+                val checks = j.colors
+                val col = when {
+                    e.colors.isEmpty() -> ""
+                    checks == null -> tr("shadow.color_noframe")
+                    else -> tr("shadow.color", checks.joinToString("; ") { it.describe() })
+                }
+                lines.add("${st.name}: $kf${if (j.acting) tr("shadow.act") else tr("shadow.no")}$col")
+            }
+            val (w, h) = svc.screenSize()
+            val b = ShadowPlan.best(judgements)
+            judgements.filter { !it.colors.isNullOrEmpty() }.take(MAX_COLOR_MARKS).forEach { j ->
+                j.colors.orEmpty().forEach { c ->
+                    val r = c.condition.roi.clamped()
+                    val pct = "%.3f%%".format(c.fraction * 100)
+                    ShadowRegion.flash(svc, (r.left * w).toFloat(), (r.top * h).toFloat(), (r.right * w).toFloat(), (r.bottom * h).toFloat(),
+                        "${j.entry.step.name.take(20)} · ${if (c.matched) tr("shadow.matched") else tr("shadow.not_matched")} $pct", c.matched)
+                }
+                if (j !== b) {
+                    val a = SandboxLogic.liveAction(j.entry.step, j.match)
+                    SandboxLogic.point(a)?.let { pt ->
+                        ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
+                            tr("shadow.plan", a?.describe() ?: ""), j.acting)
+                    }
+                }
+            }
+            val summary = if (b == null) {
+                tr("shadow.none")
+            } else {
+                val a = SandboxLogic.liveAction(b.entry.step, b.match)
+                val pt = SandboxLogic.point(a)
+                if (pt != null) {
+                    ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
+                        tr(if (b.acting) "shadow.would_marker" else "shadow.candidate", a?.describe() ?: ""), b.acting)
+                }
+                val planned = a?.describe() ?: tr("common.observe")
+                if (b.acting) tr("shadow.would_run", b.entry.step.name, planned)
+                else tr("shadow.would_not", b.reason, b.entry.step.name, planned)
+            }
+            panel.setMessage(summary + "\n" + lines.take(6).joinToString("\n"))
+            onResult(summary, b?.acting == true)
+            BridgeHub.log("shadow: $summary")
         }
     }
 }

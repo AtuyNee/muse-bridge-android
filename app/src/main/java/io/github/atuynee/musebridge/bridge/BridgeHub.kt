@@ -87,5 +87,5 @@ object BridgeHub {
         main.post { listeners.forEach { runCatching { it() } } }
     }
 
-    fun newId(prefix: String): String = prefix + java.lang.Long.toString(System.nanoTime() and 0xFFFFFFFL, 36)
+    fun newId(prefix: String): String = prefix + "_" + java.util.UUID.randomUUID().toString().replace("-", "")
 }

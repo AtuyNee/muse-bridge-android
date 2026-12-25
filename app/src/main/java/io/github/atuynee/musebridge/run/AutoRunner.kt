@@ -81,7 +81,7 @@ class AutoRunner(
         panel.setTitle(tr("auto.title", graph.name))
         val stopLabel = tr("auto.stop_run")
         panel.setButtons(stopLabel to { stopWith("auto.stopped_by_user") }, quiet = setOf(stopLabel))
-        panel.show()
+        if (!panel.show()) BridgeHub.log("auto run panel could not be shown (window manager refused the overlay); progress continues on the handle")
         candidates = listOf(graph.steps[0].id)
         since = System.currentTimeMillis()
         status(tr("auto.started", names(candidates)))
@@ -103,11 +103,16 @@ class AutoRunner(
 
     private fun status(msg: String) {
         panel.setMessage(tr("auto.steps_run", executed, maxSteps, msg))
+        panel.show() // re-assert after a reconnect removed the old service's windows
         onProgress(msg)
     }
 
+    /** The service instance this run started with is gone: never act through a stale binding. */
+    private fun staleService(): Boolean = MuseAccessibilityService.instance !== svc
+
     private fun loop() {
         if (stopped) return
+        if (staleService()) return finish("escalated", "accessibility service reconnected; run stopped safely")
         if (settings.paused) return finishWith("paused", "auto.was_paused")
         if (executed >= maxSteps) return finishWith("max_steps", "auto.max_steps", maxSteps)
         val steps = candidates.mapNotNull { graph.step(it) }
@@ -141,6 +146,12 @@ class AutoRunner(
         if (s.plannedAction() != null && templates.containsKey(s.id)) {
             return m != null && SandboxLogic.decide(s, m)?.verdict == Verdict.ACT
         }
+        // An acting step with no keyframe template needs a strong observable precondition
+        // (expected text / colour / keyframe condition). Weak or empty preconditions must
+        // never tap blind on an unrecognized screen; the wait bound escalates instead.
+        if (s.plannedAction() != null && s.pre.none {
+                it is WaitCondition.TextVisible || it is WaitCondition.ColorMatch || it is WaitCondition.KeyframeVisible
+            }) return false
         return true
     }
 
@@ -203,6 +214,7 @@ class AutoRunner(
             val pkg = svc.foregroundPackage()
             if (!settings.isPackageAllowed(pkg, svc.packageName)) return finishWith("blocked", "auto.not_allowed", pkg)
         }
+        if (staleService()) return finish("escalated", "accessibility service reconnected; run stopped safely")
         status("${s.name}: ${action.describe()}")
         panel.hide()
         main.postDelayed({

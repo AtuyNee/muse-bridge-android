@@ -244,7 +244,22 @@ data class ChoiceResult(
     /** Shown until this time (exclusive). Unused while [kind] is RUNNING. */
     val shownUntil: Long,
     val dismissed: Boolean = false
-)
+) {
+    fun toMap(): Map<String, Any?> = linkedMapOf(
+        "option_id" to optionId, "label" to label, "kind" to kind.name, "status" to status,
+        "detail" to detail, "started_at" to startedAt, "updated_at" to updatedAt,
+        "shown_until" to shownUntil, "dismissed" to dismissed
+    )
+
+    companion object {
+        fun fromMap(o: JObj): ChoiceResult? {
+            val id = o.str("option_id").takeIf { it.isNotEmpty() } ?: return null
+            val kind = ResultKind.entries.firstOrNull { it.name == o.str("kind") } ?: return null
+            return ChoiceResult(id, o.str("label"), kind, o.str("status"), o.str("detail"),
+                o.long("started_at", 0), o.long("updated_at", 0), o.long("shown_until", 0), o.bool("dismissed", false))
+        }
+    }
+}
 
 /**
  * Temporary result on the edge handle after an affirmation (pure). The rail closes after a
@@ -454,11 +469,22 @@ object FinishGuard {
 /** Counts accessibility reconnects; more than [limit] within [windowMs] marks the handle unstable. */
 class ReconnectTracker(private val windowMs: Long = HandlePolicy.RECONNECT_WINDOW_MS, private val limit: Int = HandlePolicy.RECONNECT_LIMIT) {
     private val times = ArrayDeque<Long>()
+    private var wasDisconnected = false
+    private var everConnected = false
 
-    /** Records a connect; returns true when the service is now considered unstable. */
+    @Synchronized
+    fun disconnected() { wasDisconnected = true }
+
+    /**
+     * Records a connect; returns true when the service is now considered unstable. Only a
+     * connect that follows a disconnect counts as a reconnect — the first connect and duplicate
+     * onServiceConnected calls for the same binding do not.
+     */
     @Synchronized
     fun connected(now: Long): Boolean {
-        times.addLast(now)
+        if (everConnected && wasDisconnected) times.addLast(now)
+        everConnected = true
+        wasDisconnected = false
         return unstable(now)
     }
 

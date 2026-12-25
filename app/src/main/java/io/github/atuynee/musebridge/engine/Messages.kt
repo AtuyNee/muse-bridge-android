@@ -157,9 +157,23 @@ object MessageLogic {
 
     fun find(s: ThreadStore, id: String): ThreadMsg? = s.messages.firstOrNull { it.id == id }
 
-    /** Incoming msg_send. Duplicate ids (daemon resend after reconnect) are ignored. */
-    fun receive(s: ThreadStore, m: ThreadMsg): ThreadStore =
-        if (find(s, m.id) != null) s else s.put(m.copy(dir = MsgDir.TO_USER, status = MsgStatus.DELIVERED_TO_DAEMON, seen = false, text = m.text.take(MAX_TEXT)))
+    /**
+     * Incoming msg_send. A true resend (same id, same thread and text, e.g. after a reconnect)
+     * is ignored. A *different* message reusing the id of a finished one — the old daemon CLI
+     * counter repeated ids across processes — is kept under a suffixed local id instead of
+     * being silently deduplicated away; the daemon now sends UUIDs, so this is only a guard.
+     */
+    fun receive(s: ThreadStore, m: ThreadMsg): ThreadStore {
+        val old = find(s, m.id)
+        val incoming = m.copy(dir = MsgDir.TO_USER, status = MsgStatus.DELIVERED_TO_DAEMON, seen = false, text = m.text.take(MAX_TEXT))
+        val resent = s.messages.any { (it.id == m.id || it.id.startsWith("${m.id}~")) && it.threadId == m.threadId && it.text == incoming.text }
+        return when {
+            resent -> s
+            old == null -> s.put(incoming)
+            old.status.terminal -> s.put(incoming.copy(id = "${m.id}~${m.createdAt}"))
+            else -> s
+        }
+    }
 
     /**
      * User answers [toId] with free text or option [choice]. Returns the outgoing reply (queued

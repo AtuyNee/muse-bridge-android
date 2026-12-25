@@ -212,6 +212,8 @@ daemon:
 - **LAN tepercaya:** `--host 0.0.0.0` dan alamat LAN PC, misalnya `192.0.2.10` (alamat contoh).
 - **Dari tempat lain:** tunnel SSH atau VPN. Kanal ini terautentikasi tetapi **tidak terenkripsi**.
 
+Kenapa sesi terasa lambat, dan opsi koneksi mana yang benar-benar membuatnya persisten (daemon outbound vs discovery mDNS vs ADB/Shizuku di dalam aplikasi): lihat [docs/CONNECTION.md](docs/CONNECTION.md).
+
 Perintah konsol (`help` menampilkan semuanya):
 
 ```

@@ -125,10 +125,12 @@ class HandleLogicTest {
 
     @Test fun reconnectStormMarksUnstable() {
         val t = ReconnectTracker(windowMs = 120_000, limit = 3)
-        assertFalse(t.connected(0))
-        assertFalse(t.connected(10_000))
-        assertFalse(t.connected(20_000))
-        assertTrue(t.connected(30_000)) // 4th within 2 minutes
+        assertFalse(t.connected(0)) // first connect is not a reconnect
+        assertFalse(t.connected(5_000)) // duplicate connect, no disconnect between: not counted
+        t.disconnected(); assertFalse(t.connected(10_000))
+        t.disconnected(); assertFalse(t.connected(20_000))
+        t.disconnected(); assertFalse(t.connected(25_000))
+        t.disconnected(); assertTrue(t.connected(30_000)) // 4th reconnect within 2 minutes
         assertFalse(t.unstable(200_000)) // window passed
         assertEquals(HandleGlyph.UNSTABLE, HandlePolicy.view(inputs(unstable = true)).glyph)
     }

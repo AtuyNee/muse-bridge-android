@@ -23,7 +23,7 @@ import io.github.atuynee.musebridge.engine.SessionState
 import io.github.atuynee.musebridge.engine.Step
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.run.AutoRunner
-import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
+import io.github.atuynee.musebridge.sandbox.ShadowMode
 import io.github.atuynee.musebridge.storyboard.BitmapUtil
 import io.github.atuynee.musebridge.storyboard.CaptureFlow
 import io.github.atuynee.musebridge.storyboard.KeyframeEditorActivity
@@ -260,17 +260,24 @@ object SessionController {
         } else say(ctx, tr("capture.panel_failed"))
     }
 
-    /** Shadow lives in the preview sandbox (judging frames without acting); routed there pre-scoped. */
+    /**
+     * Shadow from the handle: CHECK panel directly over the target app in front (judging frames
+     * without acting). The sandbox activity remains the place for replay/step-by-step; routing
+     * the rail there left the user in Settings with no panel when MIUI kept it in background.
+     */
     fun shadow(ctx: Context) {
         val s = state(ctx)
         if (s.keyframeCount == 0) { say(ctx, tr("session.need_keyframes")); return }
+        val svc = gate(ctx, needsShot = true) ?: return
         save(ctx, SessionLogic.phase(s, SessionPhase.SHADOWING))
-        ctx.startActivity(
-            Intent(ctx, PreviewSandboxActivity::class.java)
-                .putExtra(PreviewSandboxActivity.EXTRA_ID, s.storyboardId)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        save(ctx, SessionLogic.phase(state(ctx), SessionPhase.IDLE, "shadow_done"))
+        HandleController.collapse()
+        ShadowMode.startOver(svc, s.storyboardId) { summary, acting ->
+            statusMessage = summary
+            save(ctx, SessionLogic.phase(state(ctx), SessionPhase.IDLE, "shadow_done"))
+            OptionCenter.recordResult(ctx, tr("rail.shadow"), if (acting) "executed" else "chosen", summary)
+            BridgeHub.send(io.github.atuynee.musebridge.engine.Msg.Event("shadow_result",
+                mapOf("storyboard" to s.storyboardId, "acting" to acting, "summary" to summary)))
+        }
     }
 
     fun run(ctx: Context) {
@@ -278,9 +285,15 @@ object SessionController {
         val s = state(ctx)
         if (s.keyframeCount == 0) { say(ctx, tr("session.need_keyframes")); return }
         val started = AutoRunner(svc, s.storyboardId, 200,
-            onProgress = { pr -> say(ctx, pr) }) { status, steps, _, uiDetail ->
-            statusMessage = tr("sbx.auto_done", status, steps, uiDetail)
+            onProgress = { pr -> say(ctx, pr) }) { status, steps, detail, uiDetail ->
+            val done = tr("sbx.auto_done", status, steps, uiDetail)
+            statusMessage = done
             save(ctx, SessionLogic.phase(state(ctx), SessionPhase.IDLE, "run_$status"))
+            // The run panel hides at the end; the outcome stays on the handle strip + history.
+            OptionCenter.recordResult(ctx, s.storyboardName.ifEmpty { tr("rail.run") },
+                if (status == "done") "executed" else "failed", done)
+            BridgeHub.send(io.github.atuynee.musebridge.engine.Msg.Event("run_result",
+                mapOf("storyboard" to s.storyboardId, "status" to status, "steps" to steps, "detail" to detail)))
         }.start()
         if (started) save(ctx, SessionLogic.phase(s, SessionPhase.RUNNING)) else say(ctx, tr("session.run_failed"))
     }

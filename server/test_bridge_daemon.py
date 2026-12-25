@@ -6,6 +6,7 @@ Run:  python3 -m unittest -v server/test_bridge_daemon.py
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -56,6 +57,24 @@ def wait_until(pred, timeout=3.0):
             return True
         time.sleep(0.02)
     return False
+
+
+class IdTests(unittest.TestCase):
+    def test_ids_unique_across_processes(self):
+        # Regression: CLI options repeated "m2" in every fresh process and collided on the phone.
+        here = os.path.dirname(os.path.abspath(__file__))
+        code = ("import sys; sys.path.insert(0, %r); import bridge_daemon as bd; "
+                "print(bd.msg_send_msg('Q?', 'choice', ['Yes'])['id']); "
+                "print(bd.affirm_msg('Q?', [('Yes', None)])['id']); "
+                "print(bd.chat_msg('hi')['id'])" % here)
+        seen = []
+        for _ in range(3):
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            seen += out.stdout.split()
+        self.assertEqual(len(seen), 9)
+        self.assertEqual(len(set(seen)), 9)
+        self.assertTrue(all("_" in i and len(i) > 20 for i in seen))
 
 
 class FramingTests(unittest.TestCase):

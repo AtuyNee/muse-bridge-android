@@ -101,7 +101,8 @@ class MainActivity : Activity() {
             tasks = StoryboardStore(this).list().size, recordings = TimelineStore(this).list().size,
             waitingOptions = OptionCenter.all(this).count { it.source != OptionSource.LOCAL },
             unread = MessageCenter.unread(this),
-            museConfigured = settings.isConfigured, museConnected = MessageCenter.connected
+            museConfigured = settings.isConfigured, museConnected = MessageCenter.connected,
+            a11yRestarting = MuseAccessibilityService.restarting()
         )
     }
 

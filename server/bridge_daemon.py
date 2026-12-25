@@ -20,7 +20,7 @@ import argparse
 import base64
 import hmac
 import hashlib
-import itertools
+import uuid
 import json
 import os
 import queue
@@ -85,11 +85,15 @@ def verify_proof(token: str, nonce: str, proof: Any) -> bool:
 # Action / message builders (coordinates are normalized 0..1)
 # --------------------------------------------------------------------------------------------
 
-_ids = itertools.count(1)
-
-
 def next_id(prefix: str) -> str:
-    return f"{prefix}{next(_ids)}"
+    """Globally unique message id.
+
+    Every CLI invocation is a fresh process, so a per-process counter repeats (the old
+    ``m2`` collision: a new options question was deduplicated away on the phone because an
+    earlier, already timed-out question had the same id). A UUID needs no shared state and
+    stays unique across CLI, console and daemon restarts.
+    """
+    return f"{prefix}_{uuid.uuid4().hex}"
 
 
 def _norm(v: float, name: str) -> float:
@@ -924,6 +928,9 @@ def _print_incoming(msg: dict) -> None:
         # never dump the base64 payload to the terminal
         print(f"\n[screenshot {msg.get('status')}] {msg.get('width')}x{msg.get('height')} "
               f"{msg.get('package') or ''} {msg.get('detail', '')}")
+    elif t == "event" and msg.get("kind") in ("choice_result", "shadow_result", "run_result"):
+        d = msg.get("data") or {}
+        print(f"\n[{msg.get('kind')}] {json.dumps(d, ensure_ascii=False)}")
     elif t == "event" and msg.get("kind") == "mode_progress":
         d = msg.get("data") or {}
         print(f"\n[mode progress] {json.dumps(d, ensure_ascii=False)}")

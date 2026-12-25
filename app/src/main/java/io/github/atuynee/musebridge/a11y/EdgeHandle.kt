@@ -95,8 +95,12 @@ object HandleController {
     }
 
     fun onServiceConnected(svc: MuseAccessibilityService) {
-        handle?.destroy()
-        handle = null
+        // Same binding again (duplicate connect / rebind): keep the existing handle and rail
+        // state instead of destroying and rebuilding the overlay under the user.
+        if (handle?.svc !== svc) {
+            handle?.destroy()
+            handle = null
+        }
         unstable = reconnects.connected(System.currentTimeMillis())
         if (unstable) BridgeHub.log("accessibility reconnected more than ${HandlePolicy.RECONNECT_LIMIT}× in 2 min: handle marked unstable (the system may be killing the service)")
         lastFg = svc.foregroundPackage().takeIf { it !in imePackages(svc) }.orEmpty()
@@ -104,6 +108,7 @@ object HandleController {
     }
 
     fun onServiceGone(svc: MuseAccessibilityService) {
+        reconnects.disconnected()
         if (handle?.svc === svc) {
             handle?.destroy()
             handle = null

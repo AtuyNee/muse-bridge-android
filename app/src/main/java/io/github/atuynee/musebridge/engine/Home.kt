@@ -18,7 +18,9 @@ data class HomeInputs(
     val waitingOptions: Int,
     val unread: Int,
     val museConfigured: Boolean,
-    val museConnected: Boolean
+    val museConnected: Boolean,
+    /** Enabled and disconnected only moments ago: system is rebinding, not yet a blocker. */
+    val a11yRestarting: Boolean = false
 )
 
 enum class HomeBlocker(val key: String, val fixKey: String) {
@@ -48,8 +50,8 @@ enum class Readiness(val key: String) {
 object HomeLogic {
     /** The single setup problem that blocks the primary action, most fundamental first. */
     fun blocker(i: HomeInputs): HomeBlocker = when {
-        !i.a11yOn && i.a11yListed -> HomeBlocker.A11Y_STUCK
-        !i.a11yOn -> HomeBlocker.A11Y_OFF
+        !i.a11yOn && i.a11yListed && !i.a11yRestarting -> HomeBlocker.A11Y_STUCK
+        !i.a11yOn && !i.a11yRestarting -> HomeBlocker.A11Y_OFF
         i.killSwitch -> HomeBlocker.KILL_SWITCH
         !i.hasAllowed -> HomeBlocker.NO_APPS
         else -> HomeBlocker.NONE
@@ -69,6 +71,7 @@ object HomeLogic {
 
     fun readiness(i: HomeInputs): Readiness = when {
         blocker(i) != HomeBlocker.NONE -> Readiness.BLOCKED
+        i.a11yRestarting && !i.a11yOn -> Readiness.ATTENTION
         i.paused || i.waitingOptions > 0 -> Readiness.ATTENTION
         i.rec != RecState.OFF || i.sessionActive -> Readiness.BUSY
         else -> Readiness.READY

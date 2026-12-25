@@ -32,14 +32,19 @@ class MuseAccessibilityService : AccessibilityService() {
     /** Active teach-mode session, if any (owned by this service so its overlay can live here). */
     var teach: TeachSession? = null
 
+    @Volatile private var shutDown = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        shutDown = false
         settings = BridgeSettings(this)
         settings.applyLanguage() // overlays may appear before any screen has loaded the setting
         executor = GestureExecutor(this)
         overlays = OverlayHost(this)
         instance = this
-        BridgeHub.log("accessibility service connected")
+        generation++
+        connectedAt = System.currentTimeMillis()
+        BridgeHub.log("accessibility service connected (generation $generation)")
         // A reconnect always builds a fresh, collapsed handle (never a duplicate).
         HandleController.onServiceConnected(this)
         if (io.github.atuynee.musebridge.session.SessionController.state(this).active) {
@@ -49,15 +54,13 @@ class MuseAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Timeline recording widens the event types (clicks, scrolls, text-change metadata, content
-     * changes) only while it runs; they are removed again on stop so the service stays quiet.
+     * Recording event types are declared statically in accessibility_service_config.xml and
+     * filtered in [onAccessibilityEvent] (ignored unless recording; field contents never read).
+     * Mutating serviceInfo at record start/stop made some ROMs (MIUI) unbind/rebind the whole
+     * service, which churned the handle and made the UI flap between running and not running.
      */
     fun setRecordingEvents(on: Boolean) {
-        val info = serviceInfo ?: return
-        val extra = AccessibilityEvent.TYPE_VIEW_CLICKED or AccessibilityEvent.TYPE_VIEW_SCROLLED or
-            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        info.eventTypes = if (on) info.eventTypes or extra else info.eventTypes and extra.inv()
-        runCatching { serviceInfo = info }.onFailure { BridgeHub.log("could not change accessibility event types: ${it.message}") }
+        // Intentionally no serviceInfo mutation: see above.
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -93,7 +96,13 @@ class MuseAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         shutdown()
-        return super.onUnbind(intent)
+        // Ask for onRebind if the system binds again, instead of a destroy/recreate cycle.
+        return true
+    }
+
+    override fun onRebind(intent: android.content.Intent?) {
+        super.onRebind(intent)
+        onServiceConnected()
     }
 
     override fun onDestroy() {
@@ -102,7 +111,10 @@ class MuseAccessibilityService : AccessibilityService() {
     }
 
     private fun shutdown() {
+        if (shutDown) return // onUnbind and onDestroy both arrive; tear down exactly once
+        shutDown = true
         if (instance === this) instance = null
+        lastDisconnectedAt = System.currentTimeMillis()
         if (::executor.isInitialized) executor.cancelAll()
         teach?.stop()
         teach = null
@@ -170,6 +182,23 @@ class MuseAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var instance: MuseAccessibilityService? = null
             private set
+
+        /** Connect count this process; a jump means the system rebound the service. */
+        @Volatile var generation: Int = 0
+            private set
+        @Volatile var connectedAt: Long = 0
+            private set
+        @Volatile var lastDisconnectedAt: Long = 0
+            private set
+
+        /**
+         * Enabled in settings, instance momentarily null, but disconnected only just now:
+         * the system is almost certainly rebinding it, so the UI must not call it blocked yet.
+         */
+        fun restarting(now: Long = System.currentTimeMillis()): Boolean =
+            instance == null && lastDisconnectedAt > 0 && now - lastDisconnectedAt < RESTART_GRACE_MS
+
+        const val RESTART_GRACE_MS = 15_000L
 
         /** Packages seen in the foreground recently (for the allowlist picker). */
         val recentPackages = LinkedHashSet<String>()

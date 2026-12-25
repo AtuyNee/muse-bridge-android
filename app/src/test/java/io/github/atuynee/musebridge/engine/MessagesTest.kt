@@ -63,6 +63,19 @@ class MessagesTest {
         assertNull(bad.run)
     }
 
+    @Test fun reusedIdOfFinishedQuestionIsNotDeduplicatedAway() {
+        // Old daemon CLI ids repeated across processes ("m2"): the new question must still show.
+        var s = MessageLogic.receive(ThreadStore(), incoming("m2", deadline = 1000))
+        s = MessageLogic.expire(s, 1000).first
+        val again = incoming("m2", at = 2000).copy(text = "a different question")
+        s = MessageLogic.receive(s, again)
+        assertEquals(1, MessageLogic.waiting(s).size)
+        assertEquals("a different question", MessageLogic.waiting(s)[0].text)
+        // A true resend of the same message is still ignored.
+        val resent = MessageLogic.receive(s, again.copy(createdAt = 2100))
+        assertEquals(s.messages.size, resent.messages.size)
+    }
+
     @Test fun timeoutMeansNoActionAndNoLateAnswer() {
         val s = MessageLogic.receive(ThreadStore(), incoming("m1", deadline = 1000))
         val (s2, gone) = MessageLogic.expire(s, 1000)

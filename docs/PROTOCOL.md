@@ -76,9 +76,9 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 |---|---|---|
 | `hello` | see §1 | handshake |
 | `pong` | `id` | answer to `ping` |
-| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command) | after connect, when pause changes and when the user flips *Allow daemon screenshots* |
+| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command), `a11y_generation` (service connect count this process), `a11y_restarting` (enabled, momentarily unbound, system rebinding) | after connect, when pause changes and when the user flips *Allow daemon screenshots* |
 | `state` | `id`, `package`, `paused`, `allowed`, `note`, `tree` (see §5 or `null`) | answer to `request_state`, or sent manually from the Layout viewer |
-| `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode`; `timeline_batch` (see §10) when the user sends a reviewed recording range |
+| `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode`; `timeline_batch` (see §10) when the user sends a reviewed recording range; `choice_result` `{id, label, status, detail, started_at, updated_at}` for every ready-option/shadow/run outcome shown on the handle (also kept in the phone result history); `shadow_result` `{storyboard, acting, summary}`; `run_result` `{storyboard, status, steps, detail}` for a handle-started run |
 | `action_result` | `plan`, `status`, `detail`, `executed` (number of actions completed) | after an `action` |
 | `affirm_result` | `id`, `choice` (index or `null`), `label`, `status`, `detail` | after an `affirm` |
 | `graph_patch_result` | `id`, `status` (`applied`/`rejected`), `version`, `detail` | after a `graph_patch` |

@@ -90,7 +90,9 @@ object Safety {
             overlay = Settings.canDrawOverlays(ctx),
             allowlist = if (s.allowAll) -1 else s.allowlist.size,
             screenshots = ScreenGrabber.supported && MuseAccessibilityService.instance != null,
-            daemonScreenshots = s.daemonScreenshots
+            daemonScreenshots = s.daemonScreenshots,
+            a11yGeneration = MuseAccessibilityService.generation,
+            a11yRestarting = MuseAccessibilityService.restarting()
         )
     }
 

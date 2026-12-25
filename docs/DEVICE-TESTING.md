@@ -266,13 +266,40 @@ Keep the test app free of personal data. Use a login form with a **dummy** passw
 - [ ] Turn accessibility off while recording: the recording stops with a reason. Emergency stop while recording does the same.
 - [ ] Delete a recording: its events and keyframes disappear from the phone, while daemon copies are untouched.
 
-## 18. What to report back
+## 18. Targeted retest (0.2.2)
+
+Only the items that were not clean in the 0.2.1 device pass. Install with `adb install -r`
+(same persistent debug keystore; data and permissions stay).
+
+- [ ] **Unique option ids.** Send two executable `options` questions in a row from separate
+  CLI invocations, letting the first time out: the second still appears on the handle
+  (previously both were `m2` and the second was deduplicated away). The daemon console
+  prints a `choice_result` line for the timeout and for the tap.
+- [ ] **Accessibility churn.** Start and stop a timeline recording three times: the handle
+  does not flicker away and Home does not flap to *Blocked by setup*. If the service does
+  reconnect, Home shows attention (not blocked) for up to ~15 s, and the daemon `status`
+  shows `a11y_generation` increasing instead of the UI claiming it is simply off.
+- [ ] **Shadow from the rail.** In the target app, rail → **Shadow**: a CHECK SCREEN panel
+  appears over the target (no sandbox detour). Press CHECK: marker/panel summary shows,
+  and after closing the panel the handle strip + rail history keep the shadow result.
+  The daemon prints `shadow_result`.
+- [ ] **Run result stays visible.** Rail → **Run** on the matching screen: progress panel,
+  then a result strip and a rail-history entry after it ends; daemon prints `run_result`.
+  Repeat on the **wrong** screen: it waits, escalates, taps nothing, and the strip says
+  not done.
+- [ ] **Result history survives.** Force-stop the app (or reboot), reopen: earlier results
+  are still in the rail history; a result that was *Running* when killed reads as
+  interrupted and does not revive the handle.
+- [ ] **Polygon by finger.** Mark a keyframe with a real finger: tap-to-add points, drag a
+  point, undo, rectangle, clear, save; handle still alive back in the target app.
+
+## 19. What to report back
 
 For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.2.1) and the git commit you built from.
+- **Build:** app version (0.2.2) and the git commit you built from.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
 - **Screenshots:** only of the test app, with no personal data on screen.
