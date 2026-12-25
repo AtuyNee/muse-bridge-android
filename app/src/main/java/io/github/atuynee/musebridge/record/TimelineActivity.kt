@@ -91,7 +91,9 @@ class TimelineActivity : Activity() {
             when (state) {
                 RecState.OFF -> tr("tl.state_off")
                 RecState.RECORDING -> tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
-                RecState.PAUSED -> tr("tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames)
+                RecState.PAUSED -> if (TimelineRecorder.autoPaused)
+                    tr("tl.state_restarting", TimelineRecorder.events, io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
+                else tr("tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames)
             }))
         when (state) {
             RecState.OFF -> {
@@ -112,7 +114,7 @@ class TimelineActivity : Activity() {
                 Flat.button(this, tr("rail.rec_pause")) { TimelineRecorder.pause(this) },
                 Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) }))
             RecState.PAUSED -> p.addView(Flat.row(this,
-                Flat.button(this, tr("rail.rec_resume")) { TimelineRecorder.resume(this) },
+                Flat.button(this, tr("rail.rec_resume")) { TimelineRecorder.resume(this)?.let { Flat.toast(this, it) } },
                 Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) }))
         }
         p.addView(Flat.caption(this, tr("tl.limits")))

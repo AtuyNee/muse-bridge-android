@@ -3,7 +3,7 @@
 Muse Bridge has only been built and unit tested so far. This checklist is the first real-device
 pass. Work through it in order: later sections assume the earlier ones worked. Tick each box, and
 when something fails, stop and write down what happened (see
-[What to report back](#18-what-to-report-back)) before moving on.
+[What to report back](#20-what-to-report-back)) before moving on.
 
 > **0.2.0 layout change.** The old single dashboard is now three screens with a bottom rail:
 > **Tasks** (slim home), **Library** (storyboards, recordings, packages, tools) and **Settings**
@@ -263,7 +263,7 @@ Keep the test app free of personal data. Use a login form with a **dummy** passw
 - [ ] Send the same range again: the daemon answers `duplicate`, and only one file exists in `~/.muse-bridge/timeline/`.
 - [ ] Stop the daemon, send a range (it stays *queued*), start the daemon: it is sent and stored on reconnect.
 - [ ] Send with *Include images* (only offered when the recording has keyframes): `timeline <batch>` lists `frame_files`, and the JPEGs under `timeline/frames/` show only the test app.
-- [ ] Turn accessibility off while recording: the recording stops with a reason. Emergency stop while recording does the same.
+- [ ] Turn accessibility off while recording: the recording stops with a reason (`accessibility_off`). Emergency stop while recording does the same (`emergency stop`). A short system restart while it stays enabled only pauses it (see section 19).
 - [ ] Delete a recording: its events and keyframes disappear from the phone, while daemon copies are untouched.
 
 ## 18. Targeted retest (0.2.3)
@@ -319,13 +319,68 @@ item, otherwise read the phone's rail history instead.
   results are still in the rail history, the run reads as *interrupted* and does not revive
   the handle. Results recorded right before the reopen are kept alongside the older history.
 
-## 19. What to report back
+## 19. Churn triggers and recovery (0.2.4)
+
+Goal: find out **what** unbinds the service, using Settings → **Accessibility diagnosis**
+(or the daemon console `diag`) instead of screenshots. Each disconnect is one `unbind` line
+with `cause=`: `unbind_while_enabled` (the system unbound us although we stayed enabled — the
+app cannot see who; correlate with your own actions), `disabled_in_settings` (our entry left
+Android's enabled list: toggle, MIUI force stop) or `disable_self` (emergency stop). `gap=` on
+the next `connect` is how long it was away; `others=` counts other enabled accessibility
+services (droidVNC) without naming them; `prev_exit reason=` is Android's own record of how the
+previous process ended (`user_requested` = force stop, `crash`, `low_memory`, …).
+
+Before you start: battery ≥ 50 %, droidVNC stays installed and enabled throughout, daemon
+connected. Note the phone clock time (`adb shell date`) at each step so lines can be matched.
+
+- [ ] **Baseline.** Settings → Accessibility diagnosis → **Clear (new test)**. Note `gen`.
+- [ ] **A. Idle, no uiautomator, no recording (5 min).** Leave an allowlisted app in front
+  with the handle visible; touch nothing over ADB. Expected: no new `unbind`. Any
+  `unbind_while_enabled` here is churn *not* caused by our test tools.
+- [ ] **B. Same, with uiautomator.** Run `adb shell uiautomator dump /sdcard/x.xml` three
+  times, ~20 s apart, noting each time. If `unbind cause=unbind_while_enabled` lines appear at
+  those times (and `gap=` is a few seconds), `uiautomator` (UiAutomation suppressing other
+  accessibility services) is the trigger. Delete the dump afterwards (it holds screen text).
+- [ ] **C. Recording on, no uiautomator (2 min).** Record in an allowlisted app with taps,
+  scrolls, a dummy text field and a dummy password field (throwaway values). Expected: no
+  `unbind`; the timeline shows *field edited (content not recorded)* and nothing from the
+  password field.
+- [ ] **D. Recording on, with one uiautomator dump.** While recording, run one dump. Expected:
+  the recording **pauses** (handle gone briefly, notification says it is restarting; Home /
+  Timeline show *Paused: accessibility restarting*), then **resumes by itself** after the
+  reconnect: diagnosis shows `rec_pause_auto` then `rec_resume by=reconnect gap=…ms`, and the
+  timeline has one *gap: accessibility_restarting* row. Keep recording a little after it and
+  stop normally: `stop_reason` is `user`, not `accessibility off`.
+- [ ] **E. Overlay only.** With a session active, open/close the rail ~10 times and drag the
+  handle. Expected: no `unbind`; `handle_add`/`handle_remove` lines only (rate limited).
+- [ ] **F. Rail tools.** With Capture + Mark + Run + Shadow all available, the rail shows all
+  four (portrait). In landscape the rail shows two tools + **More (n)**; tapping More shows the
+  rest; Messages, Hide 5 min and Finish are always visible at the bottom and the rail never runs
+  off screen (cards scroll instead).
+- [ ] **G. Turned off while recording.** Start a recording, then turn Muse Bridge off in
+  Android settings. Expected: stop at once with `accessibility_off` (no 90 s wait);
+  diagnosis `cause=disabled_in_settings`.
+- [ ] **H. Away too long.** (Optional) While recording, make it disconnect while staying
+  enabled and keep it away > 90 s (e.g. keep a UiAutomation session open): the recording stops
+  with `accessibility_not_back`.
+- [ ] **I. Force stop, last.** Force-stop the app (MIUI). Reopen: Home shows *Blocked by setup*
+  with the honest text (the app cannot switch itself on) and, when Android recorded it, the
+  force-stop note. **One tap** on *Open accessibility settings* lands on Muse Bridge's own page
+  or on the accessibility list (diagnosis line `open_a11y_settings page=details|list`). A
+  recording that was running shows as stopped with `process_ended`, never as still recording.
+  Diagnosis shows `prev_exit reason=user_requested` and `process_start prev=connected`.
+- [ ] **Report:** Settings → Accessibility diagnosis → **Copy report**, paste it into the
+  report (no screen content inside). Or use the daemon console `diag`, or the local
+  control socket's `status` op (`phone.a11y_diag`).
+
+## 20. What to report back
 
 For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.2.3) and the git commit you built from.
+- **Build:** app version (0.2.4) and the git commit you built from.
+- **Accessibility churn:** the *Copy report* text from Settings → Accessibility diagnosis.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
 - **Screenshots:** only of the test app, with no personal data on screen.

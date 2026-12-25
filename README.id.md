@@ -7,11 +7,21 @@ berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat 
 karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
 menyetujui aksi dengan satu ketukan.
 
-> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.3).** CI membangun APK debug dan menjalankan tes unit
+> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.4).** CI membangun APK debug dan menjalankan tes unit
 > engine dan daemon. Belum ada yang **diverifikasi di perangkat nyata**. Masih ada bagian yang
 > kasar. Lihat "Belum ada" di bawah.
 
 *Tangkapan layar: placeholder. Akan ditambahkan setelah aplikasi dijalankan di perangkat.*
+
+## 0.2.4: aksesibilitas yang dimulai ulang
+
+Sebagian ponsel melepas lalu menyambungkan lagi layanan aksesibilitas sesaat padahal layanannya
+tetap aktif (MIUI, dan Android sendiri selama alat seperti `uiautomator dump` tersambung).
+
+- **Rekaman bertahan saat restart singkat.** Rekaman dijeda dengan celah yang terlihat (*aksesibilitas dimulai ulang*) dan lanjut sendiri bila layanan kembali dalam 90 dtk. Rekaman tetap langsung berhenti bila Anda mematikan layanan, saat berhenti darurat, saat batas 10 menit, atau bila layanan pergi lebih lama. Rekaman yang terputus karena app dimatikan tampil berhenti (*proses berakhir*), tidak pernah seolah masih berjalan. Teks ketikan dan kata sandi tetap tidak pernah direkam.
+- **Rel: tidak ada alat yang hilang.** Ambil layar, Tandai, Jalankan, dan Bayangan muat semua di rel. Di layar pendek (lanskap) alat yang kurang mendesak ada di balik **Lainnya (n)**, yang membukanya. Pesan, Sembunyikan 5 mnt, dan Selesai selalu terlihat di bawah, dan kartu panjang bisa digulir alih-alih mendorong tombol keluar layar.
+- **Nyalakan lagi dengan satu ketukan.** Saat layanan mati, tombol perbaikan di Beranda membuka halaman aksesibilitas Muse Bridge sendiri bila Android mengizinkan, jika tidak daftar aksesibilitas. App tidak bisa menyalakan layanannya sendiri. Setelah paksa berhenti, Beranda menyebutkan bahwa itulah yang mematikannya.
+- **Diagnosis aksesibilitas** (Pengaturan): sambung, putus, dan dugaan penyebabnya, tersimpan melewati restart (80 transisi terakhir), dengan **Salin laporan** dan **Hapus**. Tidak pernah berisi isi layar, teks ketikan, atau nama app lain. Daemon menerima ringkasan yang sama di `status.a11y_diag` (konsol: `diag`).
 
 ## 0.2.1: hasil setelah memilih
 

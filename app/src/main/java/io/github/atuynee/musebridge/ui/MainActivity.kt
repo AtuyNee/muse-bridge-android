@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.widget.LinearLayout
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
 import io.github.atuynee.musebridge.bridge.BridgeHub
@@ -62,6 +61,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         settings = BridgeSettings(this)
         settings.applyLanguage() // before the first tr()
+        io.github.atuynee.musebridge.a11y.A11yDiag.init(this)
+        TimelineRecorder.recoverInterrupted(this)
         val col = Flat.screen(this, tr("home.title"), tr("home.subtitle"), nav = 0)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(body)
@@ -119,12 +120,22 @@ class MainActivity : Activity() {
         // At most one setup blocker, with its fix.
         val b = HomeLogic.blocker(i)
         if (b != HomeBlocker.NONE) body.addView(Trail.blocker(this, tr(b.key), tr(b.fixKey)) { fix(b) })
+        if (b == HomeBlocker.A11Y_OFF || b == HomeBlocker.A11Y_STUCK) {
+            // Honest recovery text: the app cannot switch itself back on; one tap opens the page.
+            val forceStopped = b == HomeBlocker.A11Y_OFF && io.github.atuynee.musebridge.a11y.A11yDiag.lastExitReason() == "user_requested"
+            body.addView(Flat.caption(this, (if (forceStopped) tr("home.a11y_force_stopped") + "\n" else "") +
+                tr(if (b == HomeBlocker.A11Y_STUCK) "home.a11y_stuck_msg" else "home.a11y_how")))
+        }
 
         // Current work.
         val s = SessionController.state(this)
         if (i.rec != RecState.OFF) {
-            body.addView(Trail.ticket(this, "REC", TimelineRecorder.current?.name ?: tr("tl.title"),
-                tr(if (i.rec == RecState.RECORDING) "tl.state_recording" else "tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames),
+            val recLine = when {
+                i.rec == RecState.RECORDING -> tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
+                TimelineRecorder.autoPaused -> tr("tl.state_restarting", TimelineRecorder.events, io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
+                else -> tr("tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames)
+            }
+            body.addView(Trail.ticket(this, "REC", TimelineRecorder.current?.name ?: tr("tl.title"), recLine,
                 Flat.ORANGE, listOf(tr("home.open_timeline") to { open(TimelineActivity::class.java) })))
         }
         if (s.active) {
@@ -186,7 +197,7 @@ class MainActivity : Activity() {
                 TimelineRecorder.stop(this)
                 startActivity(Intent(this, TimelineActivity::class.java).putExtra(TimelineActivity.EXTRA_ID, id))
             }
-            HomePrimary.RESUME_RECORDING -> TimelineRecorder.resume(this)
+            HomePrimary.RESUME_RECORDING -> TimelineRecorder.resume(this)?.let { Flat.toast(this, it) }
             HomePrimary.CONTINUE -> if (!SessionController.resumeDock(this)) Flat.toast(this, tr("session.block_a11y"))
             HomePrimary.REVIEW_RECORDING -> startActivity(Intent(this, TimelineActivity::class.java)
                 .putExtra(TimelineActivity.EXTRA_ID, TimelineStore(this).list().firstOrNull()?.id))
@@ -197,12 +208,9 @@ class MainActivity : Activity() {
 
     private fun fix(b: HomeBlocker) {
         when (b) {
-            HomeBlocker.A11Y_OFF, HomeBlocker.A11Y_STUCK -> AlertDialog.Builder(this)
-                .setTitle(tr("dash.a11y_dialog_title"))
-                .setMessage(tr(if (b == HomeBlocker.A11Y_STUCK) "home.a11y_stuck_msg" else "dash.a11y_dialog_msg"))
-                .setPositiveButton(tr("dash.open_settings")) { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                .setNegativeButton(tr("dash.not_now"), null)
-                .show()
+            // One tap straight to the settings page (the explanation is already on the home screen).
+            HomeBlocker.A11Y_OFF, HomeBlocker.A11Y_STUCK ->
+                if (io.github.atuynee.musebridge.a11y.A11ySettingsLink.open(this) == "none") Flat.toast(this, tr("home.a11y_no_settings"))
             HomeBlocker.KILL_SWITCH -> { Safety.setPaused(this, false, "home fix"); render() }
             HomeBlocker.NO_APPS -> open(AllowlistActivity::class.java)
             HomeBlocker.NONE -> {}

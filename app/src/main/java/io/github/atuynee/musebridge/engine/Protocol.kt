@@ -90,7 +90,8 @@ object Protocol {
             "graph_patch_result" -> Msg.GraphPatchResult(o.str("id"), o.str("status"), o.int("version", 0), o.str("detail"))
             "pong" -> Msg.Pong(o.str("id"))
             "status" -> Msg.Status(o.bool("paused", false), o.bool("accessibility", false), o.bool("overlay", false), o.int("allowlist", 0), o.bool("screenshots", false),
-                o.bool("daemon_screenshots", false), o.int("a11y_generation", 0), o.bool("a11y_restarting", false))
+                o.bool("daemon_screenshots", false), o.int("a11y_generation", 0), o.bool("a11y_restarting", false),
+                o.obj("a11y_diag"), o.strOrNull("recording"), o.strOrNull("recording_reason"))
             "error" -> Msg.Error(o.str("code"), o.str("detail"))
             "install_result" -> Msg.InstallResult(o.str("id"), o.str("status"), o.strOrNull("package"), o.strOrNull("version"),
                 o.objList("storyboards"), o.strList("report"), o.str("detail"))
@@ -250,12 +251,22 @@ sealed class Msg {
         override fun body() = mapOf("id" to id)
     }
     /** [screenshots]: the device can capture (storyboard vision); [daemonScreenshots]: the user allows the daemon `screenshot` command. */
+    /**
+     * Optional (0.2.4+, omitted when null so older daemons see the same shape): [recording] =
+     * off/recording/paused, [recordingReason] = why it is paused (`user`, `accessibility_restarting`, …),
+     * [a11yDiag] = compact churn diagnosis (see engine/A11yDiag.kt; no screen data, no other packages).
+     */
     data class Status(val paused: Boolean, val accessibility: Boolean, val overlay: Boolean, val allowlist: Int, val screenshots: Boolean,
-                      val daemonScreenshots: Boolean = false, val a11yGeneration: Int = 0, val a11yRestarting: Boolean = false) : Msg() {
+                      val daemonScreenshots: Boolean = false, val a11yGeneration: Int = 0, val a11yRestarting: Boolean = false,
+                      val a11yDiag: JObj? = null, val recording: String? = null, val recordingReason: String? = null) : Msg() {
         override val type = "status"
-        override fun body() = mapOf("paused" to paused, "accessibility" to accessibility, "overlay" to overlay, "allowlist" to allowlist,
-            "screenshots" to screenshots, "daemon_screenshots" to daemonScreenshots,
-            "a11y_generation" to a11yGeneration, "a11y_restarting" to a11yRestarting)
+        override fun body(): Map<String, Any?> = linkedMapOf<String, Any?>("paused" to paused, "accessibility" to accessibility, "overlay" to overlay,
+            "allowlist" to allowlist, "screenshots" to screenshots, "daemon_screenshots" to daemonScreenshots,
+            "a11y_generation" to a11yGeneration, "a11y_restarting" to a11yRestarting).also { m ->
+            recording?.let { m["recording"] = it }
+            recordingReason?.let { m["recording_reason"] = it }
+            a11yDiag?.let { m["a11y_diag"] = it }
+        }
     }
     data class Error(val code: String, val detail: String) : Msg() {
         override val type = "error"

@@ -766,5 +766,65 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(first["batches"][0]["batch"], "rec_a_1_3")
 
 
+class A11yDiagTests(unittest.TestCase):
+    """0.2.4: the phone's accessibility churn diagnosis in status, `diag`, and control status."""
+
+    STATUS = {"type": "status", "paused": False, "accessibility": False, "overlay": True, "allowlist": 1,
+              "screenshots": True, "daemon_screenshots": False, "a11y_generation": 29, "a11y_restarting": True,
+              "recording": "paused", "recording_reason": "accessibility_restarting",
+              "a11y_diag": {"v": 1, "pid": 4242, "proc_uptime_s": 900, "gen": 29, "bound": False, "listed": True,
+                            "a11y_flag": True, "others": 1, "disconnects": {"unbind_while_enabled": 16},
+                            "last_disconnect": "unbind_while_enabled", "last_gap_ms": 850, "connects": 17,
+                            "crashes": 0, "last_exit": "user_requested@12-24 10:00:00", "last_exception": None,
+                            "last_trigger": "rec_pause_auto@12-24 10:05:00",
+                            "recent": ["12-24 10:05:00 unbind g29 p4242 cause=unbind_while_enabled via=unbind"]}}
+
+    def test_format_and_health_subset(self):
+        lines = bd.format_diag(self.STATUS)
+        text = "\n".join(lines)
+        self.assertIn("generation=29", text)
+        self.assertIn("reason=accessibility_restarting", text)
+        self.assertIn('{"unbind_while_enabled": 16}', text)
+        self.assertIn("other_services=1", text)
+        self.assertIn("cause=unbind_while_enabled", text)
+        old = {k: v for k, v in self.STATUS.items() if k not in ("a11y_diag", "recording", "recording_reason")}
+        self.assertIn("older than 0.2.4", bd.format_diag(old)[-1])
+        self.assertEqual(bd.format_diag(None), ["no phone status yet (not connected?)"])
+        h = bd.phone_health(self.STATUS)
+        self.assertEqual(set(h), set(bd.PHONE_HEALTH_KEYS))
+        self.assertNotIn("allowlist", h)
+        self.assertIsNone(bd.phone_health(None))
+
+    def test_console_diag_requests_status(self):
+        sent = []
+        c = bd.Console(None, send=lambda m: sent.append(m) or True, out=lambda s: None)
+        msg = c.build("diag")
+        self.assertEqual(msg["type"], "session_cmd")
+        self.assertEqual(msg["command"], "status")
+        self.assertTrue(c.handle("diag"))
+        self.assertEqual(sent[-1]["command"], "status")
+
+    def test_control_status_includes_phone_health(self):
+        import tempfile
+        d = tempfile.mkdtemp(prefix="mbd")
+        daemon = bd.BridgeDaemon("127.0.0.1", 0, TOKEN, ping_interval=60)
+        hub = bd.MessageHub(daemon, bd.MessageQueue(os.path.join(d, "messages.json")))
+        daemon.on_message = hub.handle
+        daemon.start()
+        ctl = bd.ControlServer(os.path.join(d, "control.sock"), hub).start()
+        try:
+            self.assertIsNone(bd.control_request(d, {"op": "status"})["phone"])
+            phone = FakePhone(daemon.port)
+            phone.send(self.STATUS)
+            self.assertTrue(wait_until(lambda: daemon.last_status is not None))
+            out = bd.control_request(d, {"op": "status"})
+            self.assertEqual(out["phone"]["a11y_generation"], 29)
+            self.assertEqual(out["phone"]["a11y_diag"]["disconnects"], {"unbind_while_enabled": 16})
+            phone.close()
+        finally:
+            ctl.stop()
+            daemon.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

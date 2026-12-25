@@ -709,7 +709,46 @@ HELP = """commands (coordinates are normalized 0..1):
                              wait until a storyboard step's keyframe is visible (score >= S, default 0.65)
                              or gone (score < S, default 0.40); also as plan spec wait:keyframe:SB/STEP@0.8,MS
   pause | resume | stop      pause automation / resume / stop the bridge on the phone
+  diag                       ask the phone for a fresh status and print its accessibility churn
+                             diagnosis (generation, causes of disconnects, recording state)
   ping | log | help | quit"""
+
+# Keys of the phone's status that describe accessibility/recording health (0.2.4+). Safe to show
+# and to hand to the local control socket: counters, causes and our own class names only.
+PHONE_HEALTH_KEYS = ("accessibility", "a11y_generation", "a11y_restarting", "recording", "recording_reason", "a11y_diag")
+
+
+def phone_health(status: Optional[dict]) -> Optional[dict]:
+    """The accessibility/recording part of the last phone status (None before the first status)."""
+    if not status:
+        return None
+    return {k: status[k] for k in PHONE_HEALTH_KEYS if k in status}
+
+
+def session_status_msg() -> dict:
+    """Ask the phone for a fresh `status` (it answers with session + status, incl. a11y_diag)."""
+    return {"type": "session_cmd", "id": next_id("st"), "command": "status"}
+
+
+def format_diag(status: Optional[dict]) -> list[str]:
+    """Readable lines for the console `diag` command. Older phones (no a11y_diag) get a short note."""
+    if not status:
+        return ["no phone status yet (not connected?)"]
+    out = [f"accessibility={status.get('accessibility')} generation={status.get('a11y_generation')} "
+           f"restarting={status.get('a11y_restarting')} recording={status.get('recording', '?')} "
+           f"reason={status.get('recording_reason') or '-'}"]
+    d = status.get("a11y_diag")
+    if not isinstance(d, dict):
+        out.append("phone sent no a11y_diag (app older than 0.2.4)")
+        return out
+    out.append(f"pid={d.get('pid')} uptime={d.get('proc_uptime_s')}s bound={d.get('bound')} listed={d.get('listed')} "
+               f"a11y_flag={d.get('a11y_flag')} other_services={d.get('others')} battery_exempt={d.get('battery_exempt')}")
+    out.append(f"disconnects={json.dumps(d.get('disconnects') or {})} last={d.get('last_disconnect')} "
+               f"last_gap_ms={d.get('last_gap_ms')} connects={d.get('connects')} crashes={d.get('crashes')}")
+    out.append(f"last_exit={d.get('last_exit')} last_exception={d.get('last_exception')} last_trigger={d.get('last_trigger')}")
+    for line in (d.get("recent") or [])[-12:]:
+        out.append("  " + str(line))
+    return out
 
 
 class Console:
@@ -827,6 +866,8 @@ class Console:
             return {"type": "ping", "id": next_id("ping")}
         if cmd == "state":
             return {"type": "request_state", "id": next_id("s")}
+        if cmd == "diag":
+            return session_status_msg()
         if cmd in ("status", "log", "help", "quit", "exit"):
             return None
         raise ValueError(f"unknown command '{cmd}' (try help)")
@@ -856,6 +897,14 @@ class Console:
             self.out(f"error: {exc}")
             return True
         if msg is None:
+            return True
+        if cmd == "diag":
+            d = self.daemon
+            if d and d.send(msg):
+                d.wait_for("status", 3.0)  # fresh status; falls back to the last one on timeout
+            elif not d:
+                self._send(msg)
+            self.out("\n".join(format_diag(d.last_status if d else None)))
             return True
         if cmd == "state" and self.daemon:
             st = self.daemon.request_state()
@@ -1266,7 +1315,8 @@ class MessageHub:
             return {"status": "sent" if self.ack(str(req.get("id", ""))) else "queued", "id": req.get("id")}
         if op == "status":
             return {"status": "ok", "connected": self.daemon.connected, "queued_for_phone": len(self.mq.outbox),
-                    "inbox": len(self.mq.items), "timeline_batches": len(self.timeline.index())}
+                    "inbox": len(self.mq.items), "timeline_batches": len(self.timeline.index()),
+                    "phone": phone_health(self.daemon.last_status)}
         if op == "timeline":
             return timeline_reply(self.timeline, req.get("batch"))
         return {"status": "error", "detail": f"unknown op {op!r}"}

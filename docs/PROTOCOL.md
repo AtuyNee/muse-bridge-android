@@ -76,7 +76,7 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 |---|---|---|
 | `hello` | see §1 | handshake |
 | `pong` | `id` | answer to `ping` |
-| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command), `a11y_generation` (service connect count this process), `a11y_restarting` (enabled, momentarily unbound, system rebinding) | after connect, when pause changes and when the user flips *Allow daemon screenshots* |
+| `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command), `a11y_generation` (service connect count this process), `a11y_restarting` (enabled, momentarily unbound, system rebinding); since 0.2.4 optionally `recording` (`off`/`recording`/`paused`), `recording_reason` (`user`, `accessibility_restarting`, …) and `a11y_diag` (see below) | after connect, on every accessibility connect/disconnect, on recording start/pause/resume/stop, when pause changes, when the user flips *Allow daemon screenshots*, and on request (`session_cmd` with `command: "status"`) |
 | `state` | `id`, `package`, `paused`, `allowed`, `note`, `tree` (see §5 or `null`) | answer to `request_state`, or sent manually from the Layout viewer |
 | `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode`; `timeline_batch` (see §10) when the user sends a reviewed recording range; `choice_result` `{id, label, status, detail, started_at, updated_at}` for every ready-option/shadow/run outcome shown on the handle (also kept in the phone result history); `shadow_result` `{storyboard, acting, summary}`; `run_result` `{storyboard, status, steps, detail}` for a handle-started run |
 | `action_result` | `plan`, `status`, `detail`, `executed` (number of actions completed) | after an `action` |
@@ -92,6 +92,20 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 `state` is refused with `tree: null` when automation is paused (`note: "paused"`) or the
 foreground app is not on the allowlist (`allowed: false`). It is also refused when the
 accessibility service is off.
+
+`status.a11y_diag` (0.2.4+, omitted by older apps) is a compact accessibility churn
+diagnosis built from a bounded, persistent ring of transitions on the phone (last 80, kept across
+process restarts). It never contains screen content, typed text, tokens or other apps' package
+names (other enabled accessibility services are only counted). Keys: `v`, `pid`,
+`proc_uptime_s`, `gen`, `bound`, `listed` (our entry in Android's enabled services), `a11y_flag`,
+`others`, `rec`, `rec_reason`, `battery_exempt`, `bg_restricted`, `last_connect_t`,
+`last_disconnect_t`, `last_disconnect` (cause), `last_gap_ms` (away time before the last
+reconnect), `disconnects` (cause → count: `unbind_while_enabled` = the system unbound the service
+while it stayed enabled, `disabled_in_settings`, `disable_self` = emergency stop), `connects`,
+`crashes`, `last_exit` (Android's `ApplicationExitInfo` reason of an earlier process, e.g.
+`user_requested` = force stop), `last_exception` (class + first own frame, never the message),
+`last_trigger`, `recent` (≤ 12 short lines). The daemon console prints it with `diag`; the local
+control socket's `status` op returns it under `phone`.
 
 ### 3.1 Daemon screenshots
 

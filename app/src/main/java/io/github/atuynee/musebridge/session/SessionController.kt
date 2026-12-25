@@ -349,6 +349,8 @@ object SessionController {
                 Safety.setPaused(ctx, false, "daemon session", byUser = false)
                 save(ctx, SessionLogic.paused(state(ctx), false))
             }
+            // Fresh phone status on request (includes recording state and the a11y churn diagnosis).
+            "status" -> BridgeHub.send(Safety.statusMsg(ctx))
         }
         BridgeHub.sendSession(SessionLogic.toMap(state(ctx)) + ("next" to next(ctx).wire))
     }

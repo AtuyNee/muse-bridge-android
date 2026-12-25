@@ -320,6 +320,59 @@ class RecorderLogic(val caps: RecCaps = RecCaps()) {
     }
 }
 
+/**
+ * Recording across a short accessibility restart (pure). The recorder needs the service, but
+ * some systems unbind and rebind it within seconds while it stays enabled (see [DisconnectCause]).
+ * Instead of stopping at once, a running recording is paused with an honest gap
+ * ([REASON_RESTARTING]) and resumed automatically if the service is back within [RESUME_WINDOW_MS]
+ * and nothing withdrew consent meanwhile. It is stopped when the user turned accessibility off
+ * (our entry left the enabled-services setting), on the kill switch, at the duration cap, or when
+ * the service stays away too long. A process death ends it for good: nothing survives in memory,
+ * and the next start marks the stored recording as interrupted (never "still recording").
+ */
+object RecChurn {
+    const val RESUME_WINDOW_MS = 90_000L
+    const val REASON_RESTARTING = "accessibility_restarting"
+    const val STOP_OFF = "accessibility_off"
+    const val STOP_TIMEOUT = "accessibility_not_back"
+    const val STOP_KILL = "emergency_stop"
+    const val STOP_CAP = "max_duration"
+    const val STOP_PROCESS = "process_ended"
+
+    enum class OnGone { NOTHING, PAUSE_AUTO, KEEP_PAUSED, STOP_OFF, STOP_KILL }
+    enum class OnBack { NOTHING, RESUME, STAY_PAUSED, STOP_TIMEOUT, STOP_KILL, STOP_CAP }
+
+    /** Service disconnected. [listed] = our entry is still in Android's enabled services. */
+    fun onGone(state: RecState, listed: Boolean, killSwitch: Boolean): OnGone = when {
+        state == RecState.OFF -> OnGone.NOTHING
+        killSwitch -> OnGone.STOP_KILL
+        !listed -> OnGone.STOP_OFF
+        state == RecState.RECORDING -> OnGone.PAUSE_AUTO
+        else -> OnGone.KEEP_PAUSED // a user pause stays a user pause; the off-timer still runs
+    }
+
+    /** Service connected again. [autoPaused] = the pause came from [onGone], not from the user. */
+    fun onBack(state: RecState, autoPaused: Boolean, goneAt: Long, now: Long, killSwitch: Boolean,
+               startedAt: Long, maxDurationMs: Long): OnBack = when {
+        state == RecState.OFF -> OnBack.NOTHING
+        killSwitch -> OnBack.STOP_KILL
+        now - startedAt >= maxDurationMs -> OnBack.STOP_CAP
+        goneAt > 0 && now - goneAt > RESUME_WINDOW_MS -> OnBack.STOP_TIMEOUT
+        autoPaused && state == RecState.PAUSED -> OnBack.RESUME
+        else -> OnBack.STAY_PAUSED
+    }
+
+    /** Off-timer fired: stop only if the service is still away and the window has passed. */
+    fun timedOut(state: RecState, bound: Boolean, goneAt: Long, now: Long): Boolean =
+        state != RecState.OFF && !bound && goneAt > 0 && now - goneAt >= RESUME_WINDOW_MS
+
+    /** A stored recording with no end time that is not the live one: the process died while it ran. */
+    fun interrupted(r: Recording, liveId: String?): Boolean = r.endedAt == null && r.id != liveId
+
+    /** End time for an interrupted recording: its last stored event, else its start. */
+    fun interruptedEnd(r: Recording, lastEventT: Long?): Long = maxOf(r.startedAt, lastEventT ?: r.startedAt)
+}
+
 /** A step proposed from recorded events (pure; the Android side writes images and the storyboard). */
 data class StepDraft(
     val seq: Int,

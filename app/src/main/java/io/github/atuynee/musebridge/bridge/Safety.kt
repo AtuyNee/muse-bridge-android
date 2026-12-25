@@ -69,7 +69,7 @@ object Safety {
         BridgeHub.send(Msg.Event("emergency_stop", mapOf("reason" to reason)))
         stopBridge(ctx)
         BridgeHub.log("EMERGENCY STOP ($reason)")
-        MuseAccessibilityService.instance?.disableSelf()
+        MuseAccessibilityService.disableSelfForEmergency()
     }
 
     /** Daemon-requested stop: pause and disconnect, but leave the accessibility service on. */
@@ -93,7 +93,11 @@ object Safety {
             daemonScreenshots = s.daemonScreenshots,
             a11yGeneration = MuseAccessibilityService.generation,
             // Same rule as the home screen: only "restarting" while still enabled in settings.
-            a11yRestarting = MuseAccessibilityService.restarting() && MuseAccessibilityService.isEnabledInSettings(ctx)
+            a11yRestarting = MuseAccessibilityService.restarting() && MuseAccessibilityService.isEnabledInSettings(ctx),
+            // Churn diagnosis: transitions, causes, counters; no screen data, no other packages.
+            a11yDiag = runCatching { io.github.atuynee.musebridge.a11y.A11yDiag.summary(ctx) }.getOrNull(),
+            recording = io.github.atuynee.musebridge.record.TimelineRecorder.state.wire,
+            recordingReason = io.github.atuynee.musebridge.record.TimelineRecorder.pauseReason
         )
     }
 

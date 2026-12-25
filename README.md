@@ -7,11 +7,21 @@ another machine to your phone. Phone-control sessions get faster and cheaper bec
 phone sends compact structured data instead of screenshots, and you can confirm actions with
 a single tap.
 
-> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.3).** CI builds the debug APK and runs the engine and
+> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.4).** CI builds the debug APK and runs the engine and
 > daemon unit tests. Nothing here has been **verified on a real device yet**. Expect rough
 > edges. See "Not yet" below.
 
 *Screenshots: placeholder. They will be added once the app has been run on a device.*
+
+## 0.2.4: accessibility restarts
+
+Some phones unbind and rebind the accessibility service for a moment while it stays enabled
+(MIUI, and Android itself while a tool such as `uiautomator dump` is connected).
+
+- **Recording survives a short restart.** The recording pauses with a visible gap (*accessibility restarting*) and resumes by itself if the service is back within 90 s. It still stops at once when you turn the service off, on emergency stop, at its 10-minute cap, or if the service stays away longer. A recording cut short by the app being killed shows as stopped (*process ended*), never as still running. Typed text and passwords are still never recorded.
+- **Rail: no tool disappears.** Capture, Mark, Run and Shadow all fit on the rail. On a short (landscape) screen the less urgent tools sit behind **More (n)**, which opens them. Messages, Hide 5 min and Finish are always visible at the bottom, and long cards scroll instead of pushing buttons off screen.
+- **Turned back on in one tap.** When the service is off, Home's fix button opens Muse Bridge's own accessibility page where Android allows it, otherwise the accessibility list. The app cannot switch the service on by itself. After a force stop, Home says that this is what turned it off.
+- **Accessibility diagnosis** (Settings): connects, disconnects and their likely cause, kept across restarts (last 80 transitions), with **Copy report** and **Clear**. It never contains screen content, typed text or other apps' names. The daemon gets the same summary in `status.a11y_diag` (console: `diag`).
 
 ## 0.2.1: result after a choice
 

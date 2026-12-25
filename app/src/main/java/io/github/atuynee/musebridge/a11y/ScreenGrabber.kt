@@ -43,6 +43,8 @@ object ScreenGrabber {
 
     @TargetApi(30)
     private fun capture30(svc: AccessibilityService, cb: (Bitmap?, String?) -> Unit) {
+        // Trigger correlation for the churn diagnosis (rate limited; no image, no package).
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "screenshot")
         try {
             svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
@@ -56,10 +58,12 @@ object ScreenGrabber {
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "screenshot_failed code=$errorCode")
                     cb(null, "screenshot failed (code $errorCode${if (errorCode == 3) ": too frequent" else ""})")
                 }
             })
         } catch (e: Exception) {
+            A11yDiag.exception("screenshot", e)
             cb(null, "screenshot error: ${e.message}")
         }
     }

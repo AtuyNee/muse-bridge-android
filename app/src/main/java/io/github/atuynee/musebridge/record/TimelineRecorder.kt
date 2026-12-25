@@ -9,13 +9,16 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import io.github.atuynee.musebridge.a11y.A11yDiag
 import io.github.atuynee.musebridge.a11y.HandleController
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
 import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.a11y.TreeSerializer
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.DiagKind
 import io.github.atuynee.musebridge.engine.FrameGate
+import io.github.atuynee.musebridge.engine.RecChurn
 import io.github.atuynee.musebridge.engine.FgKind
 import io.github.atuynee.musebridge.engine.HandlePolicy
 import io.github.atuynee.musebridge.engine.NRect
@@ -48,6 +51,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Bounded by design: scrolls are merged, layout snapshots are debounced (500 ms) and
  * deduplicated, keyframes are rate-limited (1.5 s), deduplicated by dHash and capped (120);
  * a recording stops by itself after 10 minutes or 2000 events.
+ *
+ * Accessibility churn ([RecChurn]): a disconnect while the service is still enabled pauses the
+ * recording (gap "accessibility_restarting") and a reconnect within 90 s resumes it; turned off,
+ * kill switch, the cap or a longer absence stop it. A process death ends it (closed as
+ * "process_ended" on the next start) — the in-memory recording never claims to have continued.
  */
 object TimelineRecorder {
     private val main = Handler(Looper.getMainLooper())
@@ -58,10 +66,27 @@ object TimelineRecorder {
         private set
     @Volatile var current: Recording? = null
         private set
+    /** Why the recording is paused: "user", "paused" (automation), or [RecChurn.REASON_RESTARTING]; null unless PAUSED. */
+    @Volatile var pauseReason: String? = null
+        private set
+    /** The pause came from a service disconnect (resumes by itself), not from the user. */
+    @Volatile var autoPaused = false
+        private set
+    /** When the service went away while recording or paused (0 = it is here). */
+    @Volatile private var goneAt = 0L
+    private var appCtx: Context? = null
     private var store: TimelineStore? = null
     private var snapshotPending = false
     private var lastFrameGate: FrameGate? = null
-    private val durationCap = Runnable { MuseAccessibilityService.instance?.let { stop(it, "max_duration") } }
+    // Not tied to the service: the cap must also fire while the service is away.
+    private val durationCap = Runnable { appCtx?.let { stop(it, RecChurn.STOP_CAP) } }
+    private val offTimer = Runnable {
+        val ctx = appCtx ?: return@Runnable
+        if (RecChurn.timedOut(state, MuseAccessibilityService.instance != null, goneAt, System.currentTimeMillis())) {
+            stop(ctx, RecChurn.STOP_TIMEOUT)
+        }
+    }
+    @Volatile private var recovered = false
 
     // merged scroll
     private var scrollPkg: String? = null
@@ -85,12 +110,44 @@ object TimelineRecorder {
         BridgeHub.changed()
     }
 
+    /** Daemon status (accessibility + recording state + diagnosis) after a recording transition. */
+    private fun pushStatus(ctx: Context) {
+        runCatching { BridgeHub.send(io.github.atuynee.musebridge.bridge.Safety.statusMsg(ctx.applicationContext)) }
+    }
+
+    private fun diag(detail: String) = A11yDiag.record(DiagKind.REC, detail)
+
+    /**
+     * Once per process: a stored recording that never got an end time was running when an
+     * earlier process died. It is closed as interrupted ([RecChurn.STOP_PROCESS]), never shown
+     * as still recording.
+     */
+    fun recoverInterrupted(ctx: Context) {
+        if (recovered) return
+        recovered = true
+        val app = ctx.applicationContext
+        TimelineStore.io.execute {
+            runCatching {
+                val s = TimelineStore(app)
+                for (r in s.list()) {
+                    if (!RecChurn.interrupted(r, current?.id)) continue
+                    val evs = s.events(r.id)
+                    s.save(r.copy(endedAt = RecChurn.interruptedEnd(r, evs.lastOrNull()?.t), events = evs.size,
+                        stopReason = RecChurn.STOP_PROCESS))
+                    A11yDiag.record(DiagKind.REC, "rec_interrupted events=${evs.size}")
+                }
+            }.onFailure { A11yDiag.exception("rec_recover", it) }
+        }
+    }
+
     /** Starts recording (the explicit local consent). Returns an error text or null. */
     fun start(ctx: Context, localFrames: Boolean): String? {
         val svc = MuseAccessibilityService.instance ?: return tr("rec.need_a11y")
         val st = BridgeSettings(ctx)
         if (st.killSwitch) return tr("session.block_kill")
         if (state != RecState.OFF) return null
+        appCtx = ctx.applicationContext
+        recoverInterrupted(ctx)
         val now = System.currentTimeMillis()
         val s = TimelineStore(ctx)
         val purged = s.purge(now)
@@ -102,12 +159,18 @@ object TimelineRecorder {
         store = s
         current = rec
         state = RecState.RECORDING
+        pauseReason = null
+        autoPaused = false
+        goneAt = 0L
         lastFrameGate = null
         svc.setRecordingEvents(true)
         main.removeCallbacks(durationCap)
+        main.removeCallbacks(offTimer)
         main.postDelayed(durationCap, logic.caps.maxDurationMs)
         BridgeHub.log("timeline recording ${rec.id} started (allowlisted apps only; keyframes ${if (rec.localFrames) "on, stored on this phone" else "off"})")
+        diag("rec_start frames=${if (rec.localFrames) 1 else 0}")
         changed()
+        pushStatus(ctx)
         scheduleSnapshot(svc)
         return null
     }
@@ -117,19 +180,101 @@ object TimelineRecorder {
         emitScroll()
         logic.pause(System.currentTimeMillis(), reason)?.let { persist(listOf(it)) }
         state = logic.state
+        pauseReason = reason
+        autoPaused = false
         BridgeHub.log("timeline recording paused ($reason)")
+        diag("rec_pause reason=$reason")
+        changed()
+        pushStatus(ctx)
+    }
+
+    /** Resumes a paused recording. Returns an error text (nothing changed) or null. */
+    fun resume(ctx: Context): String? {
+        if (state != RecState.PAUSED) return null
+        val st = BridgeSettings(ctx)
+        if (st.killSwitch) return tr("session.block_kill")
+        // Without the service nothing can be recorded: stay paused instead of pretending.
+        if (MuseAccessibilityService.instance == null) return tr("rec.need_a11y")
+        logic.resume()
+        state = logic.state
+        pauseReason = null
+        autoPaused = false
+        goneAt = 0L
+        main.removeCallbacks(offTimer)
+        BridgeHub.log("timeline recording resumed")
+        diag("rec_resume by=user")
+        changed()
+        pushStatus(ctx)
+        MuseAccessibilityService.instance?.let { scheduleSnapshot(it) }
+        return null
+    }
+
+    /**
+     * The accessibility service disconnected. [listed] = it is still enabled in Android settings
+     * (then this is most likely a short system restart, see [RecChurn]).
+     */
+    fun onServiceGone(ctx: Context, listed: Boolean) {
+        appCtx = ctx.applicationContext
+        when (RecChurn.onGone(state, listed, BridgeSettings(ctx).killSwitch)) {
+            RecChurn.OnGone.NOTHING -> return
+            RecChurn.OnGone.STOP_KILL -> { stop(ctx, RecChurn.STOP_KILL); return }
+            RecChurn.OnGone.STOP_OFF -> { stop(ctx, RecChurn.STOP_OFF); return }
+            RecChurn.OnGone.PAUSE_AUTO -> {
+                main.removeCallbacks(flushScroll)
+                scrollPkg = null // no service to classify it any more; dropped, not invented
+                logic.pause(System.currentTimeMillis(), RecChurn.REASON_RESTARTING)?.let { persist(listOf(it)) }
+                state = logic.state
+                pauseReason = RecChurn.REASON_RESTARTING
+                autoPaused = true
+                BridgeHub.log("timeline recording paused: accessibility restarting (resumes if back within ${RecChurn.RESUME_WINDOW_MS / 1000} s)")
+                diag("rec_pause_auto reason=${RecChurn.REASON_RESTARTING}")
+            }
+            RecChurn.OnGone.KEEP_PAUSED -> BridgeHub.log("timeline recording stays paused; accessibility restarting")
+        }
+        goneAt = System.currentTimeMillis()
+        // Persist the counters now: a process kill during the gap still shows the right size.
+        current?.let { store?.save(it.copy(events = logic.events, frames = logic.frames, apps = logic.appsSeen)) }
+        main.removeCallbacks(offTimer)
+        main.postDelayed(offTimer, RecChurn.RESUME_WINDOW_MS + 500)
         changed()
     }
 
-    fun resume(ctx: Context) {
-        if (state != RecState.PAUSED) return
-        val st = BridgeSettings(ctx)
-        if (st.killSwitch) return
-        logic.resume()
-        state = logic.state
-        BridgeHub.log("timeline recording resumed")
-        changed()
-        MuseAccessibilityService.instance?.let { scheduleSnapshot(it) }
+    /** The service connected again: resume an automatically paused recording if every gate still holds. */
+    fun onServiceBack(svc: MuseAccessibilityService) {
+        appCtx = svc.applicationContext
+        recoverInterrupted(svc)
+        val now = System.currentTimeMillis()
+        val gap = if (goneAt > 0) now - goneAt else -1
+        when (RecChurn.onBack(state, autoPaused, goneAt, now, BridgeSettings(svc).killSwitch, logic.startedAt, logic.caps.maxDurationMs)) {
+            RecChurn.OnBack.NOTHING -> return
+            RecChurn.OnBack.STOP_KILL -> stop(svc, RecChurn.STOP_KILL)
+            RecChurn.OnBack.STOP_CAP -> stop(svc, RecChurn.STOP_CAP)
+            RecChurn.OnBack.STOP_TIMEOUT -> stop(svc, RecChurn.STOP_TIMEOUT)
+            RecChurn.OnBack.STAY_PAUSED -> {
+                goneAt = 0L
+                main.removeCallbacks(offTimer)
+                BridgeHub.log("accessibility back; recording stays paused (${pauseReason ?: "user"})")
+                changed()
+            }
+            RecChurn.OnBack.RESUME -> {
+                goneAt = 0L
+                main.removeCallbacks(offTimer)
+                logic.resume()
+                state = logic.state
+                pauseReason = null
+                autoPaused = false
+                BridgeHub.log("timeline recording resumed after an accessibility restart (${gap / 1000} s gap)")
+                diag("rec_resume by=reconnect gap=${gap}ms")
+                changed()
+                scheduleSnapshot(svc)
+            }
+        }
+    }
+
+    /** Our entry left Android's enabled services (user turned it off, MIUI force stop): stop for good. */
+    fun onAccessibilityDisabled(ctx: Context) {
+        if (state == RecState.OFF) return
+        stop(ctx, RecChurn.STOP_OFF)
     }
 
     fun stop(ctx: Context, reason: String = "user") {
@@ -137,7 +282,11 @@ object TimelineRecorder {
         emitScroll()
         logic.stop()
         state = RecState.OFF
+        pauseReason = null
+        autoPaused = false
+        goneAt = 0L
         main.removeCallbacks(durationCap)
+        main.removeCallbacks(offTimer)
         val r = current?.copy(endedAt = System.currentTimeMillis(), events = logic.events, frames = logic.frames,
             apps = logic.appsSeen, stopReason = reason)
         if (r != null) {
@@ -146,7 +295,9 @@ object TimelineRecorder {
         }
         MuseAccessibilityService.instance?.setRecordingEvents(false)
         BridgeHub.log("timeline recording stopped ($reason): ${logic.events} events, ${logic.frames} keyframes")
+        diag("rec_stop reason=${reason.replace(' ', '_')} events=${logic.events}")
         changed()
+        pushStatus(ctx)
     }
 
     private fun persist(evs: List<TlEvent>) {

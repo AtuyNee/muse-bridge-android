@@ -47,6 +47,8 @@ enum class RailAction(val key: String) {
     MARK("rail.mark"),
     RUN("rail.run"),
     SHADOW("rail.shadow"),
+    /** Opens the context tools that did not fit (short screens only); never hides Messages/Hide/Finish. */
+    MORE("rail.more"),
     MESSAGES("rail.messages"),
     RESUME_AUTOMATION("rail.resume_automation"),
     PAUSE_AUTOMATION("rail.pause_automation"),
@@ -108,7 +110,34 @@ object HandlePolicy {
     const val HIDE_MS = 5 * 60_000L
     const val RECONNECT_WINDOW_MS = 120_000L
     const val RECONNECT_LIMIT = 3
+    /**
+     * Context tools shown at once on a normal screen. Every state produces at most four
+     * (Capture, Mark, Run, Shadow — or Resume automation + three), so nothing is cut here; more
+     * than this would go behind [RailAction.MORE] instead of disappearing.
+     */
     const val MAX_CONTEXT_ACTIONS = 4
+    /**
+     * Short screens (landscape phone): two tools + More (two footer rows), then Messages/Hide and
+     * Finish — about 4 × 48 dp, which still leaves room for the scrolling cards.
+     */
+    const val COMPACT_CONTEXT_ACTIONS = 3
+    /** Below this screen height (dp) the rail is compact. */
+    const val COMPACT_HEIGHT_DP = 560
+
+    /**
+     * Which context tools stay visible when not all fit, highest first. Safety and recording
+     * controls first, then Shadow (observe only, the safe check), Mark (pending work), Run, Capture.
+     */
+    val CONTEXT_PRIORITY = listOf(
+        RailAction.RESUME_AUTOMATION, RailAction.REC_STOP, RailAction.REC_PAUSE, RailAction.REC_RESUME,
+        RailAction.ALLOW_APP, RailAction.SHADOW, RailAction.MARK, RailAction.RUN, RailAction.CAPTURE, RailAction.REC_START
+    )
+
+    /** Always reachable at the end of every (non-escape) rail, in this order. */
+    val FIXED_TAIL = listOf(RailAction.MESSAGES, RailAction.HIDE, RailAction.FINISH)
+
+    fun maxContextFor(screenHeightDp: Int): Int =
+        if (screenHeightDp in 1 until COMPACT_HEIGHT_DP) COMPACT_CONTEXT_ACTIONS else MAX_CONTEXT_ACTIONS
     /** Fraction of the screen height where the handle sits by default (clear of the bottom gesture area). */
     const val DEFAULT_Y_FRACTION = 0.38
     /** Bottom area kept free for system gestures / navigation bar (dp). */
@@ -170,14 +199,43 @@ object HandlePolicy {
 
     /**
      * Rail entries for the current state. [escapeOnly] = long-press menu. Recording and
-     * automation are never offered over an app that is not allowlisted. FINISH is always last.
+     * automation are never offered over an app that is not allowlisted. Messages, Hide and
+     * Finish always end the rail (FINISH last). Context tools beyond [maxContext] are never
+     * dropped silently: the lowest-priority ones go behind [RailAction.MORE], which opens them
+     * ([moreOpen] = true shows every tool).
      */
-    fun railActions(i: HandleInputs, escapeOnly: Boolean = false): List<RailAction> {
+    fun railActions(i: HandleInputs, escapeOnly: Boolean = false, maxContext: Int = MAX_CONTEXT_ACTIONS,
+                    moreOpen: Boolean = false): List<RailAction> {
         val v = view(i)
         if (v.mode == HandleMode.GONE) return emptyList()
         if (escapeOnly) {
             return listOf(if (i.paused) RailAction.RESUME_AUTOMATION else RailAction.PAUSE_AUTOMATION, RailAction.HIDE, RailAction.FINISH)
         }
+        val ctx = contextActions(i)
+        if (moreOpen || ctx.size <= maxContext) return ctx + FIXED_TAIL
+        return visibleContext(ctx, maxContext) + RailAction.MORE + FIXED_TAIL
+    }
+
+    /** Context tools hidden behind More for this cap (empty when everything fits). */
+    fun overflow(i: HandleInputs, maxContext: Int = MAX_CONTEXT_ACTIONS): List<RailAction> {
+        if (view(i).mode == HandleMode.GONE) return emptyList()
+        val ctx = contextActions(i)
+        if (ctx.size <= maxContext) return emptyList()
+        val keep = visibleContext(ctx, maxContext).toSet()
+        return ctx.filter { it !in keep }
+    }
+
+    /** The highest-priority `maxContext - 1` tools (one slot is More), kept in display order. */
+    private fun visibleContext(ctx: List<RailAction>, maxContext: Int): List<RailAction> {
+        val slots = (maxContext - 1).coerceAtLeast(1)
+        val keep = ctx.sortedBy { CONTEXT_PRIORITY.indexOf(it).let { p -> if (p < 0) Int.MAX_VALUE else p } }.take(slots).toSet()
+        return ctx.filter { it in keep }
+    }
+
+    /** Every context tool for the current state, in display order (before any cap). */
+    fun contextActions(i: HandleInputs): List<RailAction> {
+        val v = view(i)
+        if (v.mode == HandleMode.GONE) return emptyList()
         val ctx = mutableListOf<RailAction>()
         if (v.mode == HandleMode.DIMMED) {
             ctx += RailAction.ALLOW_APP
@@ -196,8 +254,18 @@ object HandlePolicy {
                 } else ctx += RailAction.REC_START
             }
         }
-        // Messages always stay reachable; the other tools are capped so the rail stays short.
-        return ctx.take(MAX_CONTEXT_ACTIONS - 1) + RailAction.MESSAGES + RailAction.HIDE + RailAction.FINISH
+        return ctx
+    }
+
+    /**
+     * Top of the rail window: next to the tab (upper half: from the tab's top down; lower half:
+     * ending at the tab's bottom), but always entirely between [topInset] and the bottom margin,
+     * so the action footer is never pushed off a short or landscape screen.
+     */
+    fun railY(tabY: Int, tabH: Int, railH: Int, screenH: Int, topInset: Int, bottomMargin: Int): Int {
+        val preferred = if (tabY > screenH / 2) tabY + tabH - railH else tabY
+        val maxY = screenH - bottomMargin - railH
+        return preferred.coerceIn(topInset, maxOf(topInset, maxY))
     }
 
     fun autoCollapseMs(optionsShown: Boolean) = if (optionsShown) AUTO_COLLAPSE_OPTIONS_MS else AUTO_COLLAPSE_MS

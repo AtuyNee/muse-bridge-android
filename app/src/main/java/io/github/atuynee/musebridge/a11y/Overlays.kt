@@ -33,8 +33,14 @@ class OverlayHost(private val svc: AccessibilityService) {
         views.add(v)
         true
     } catch (e: Exception) {
+        // e.g. BadTokenException while the binding is going away: one rate-limited diagnosis line.
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.OVERLAY_FAIL,
+            "add:${e.javaClass.simpleName} windows=${views.size}")
         false
     }
+
+    /** Number of overlay windows currently added (for the diagnosis; no content). */
+    fun count(): Int = views.size
 
     fun update(v: View, lp: WindowManager.LayoutParams) {
         if (v in views) runCatching { wm.updateViewLayout(v, enforceNotFocusable(lp)) }

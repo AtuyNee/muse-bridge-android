@@ -34,6 +34,7 @@ class BridgeService : Service() {
             return START_NOT_STICKY
         }
         startInForeground()
+        io.github.atuynee.musebridge.a11y.A11yDiag.init(this)
         val s = BridgeSettings(this)
         if (!s.isConfigured || !s.bridgeEnabled) {
             BridgeHub.log("bridge not configured or disabled; stopping service")

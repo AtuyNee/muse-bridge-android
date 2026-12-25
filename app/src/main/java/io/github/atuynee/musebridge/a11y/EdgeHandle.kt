@@ -24,6 +24,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import io.github.atuynee.musebridge.R
 import io.github.atuynee.musebridge.bridge.BridgeHub
@@ -44,6 +45,7 @@ import io.github.atuynee.musebridge.engine.OptionLogic
 import io.github.atuynee.musebridge.engine.OptionSource
 import io.github.atuynee.musebridge.engine.RailAction
 import io.github.atuynee.musebridge.engine.ReadyOption
+import io.github.atuynee.musebridge.engine.RecChurn
 import io.github.atuynee.musebridge.engine.RecState
 import io.github.atuynee.musebridge.engine.ReconnectTracker
 import io.github.atuynee.musebridge.engine.ResultPolicy
@@ -81,6 +83,8 @@ object HandleController {
         private set
     private var imeCache: Pair<Long, Set<String>>? = null
     private var lastFailLog = 0L
+    /** Application context kept for the notification while the service is away. */
+    @Volatile private var appCtx: Context? = null
 
     /** Packages of the enabled keyboards (cached 30 s). */
     fun imePackages(ctx: Context): Set<String> {
@@ -94,6 +98,7 @@ object HandleController {
     }
 
     fun onServiceConnected(svc: MuseAccessibilityService) {
+        appCtx = svc.applicationContext
         // Same binding again (duplicate connect / rebind): keep the existing handle and rail
         // state instead of destroying and rebuilding the overlay under the user.
         if (handle?.svc !== svc) {
@@ -112,7 +117,17 @@ object HandleController {
             handle?.destroy()
             handle = null
         }
-        HandleNotifier.update(svc.applicationContext, wanted = false, hidden = false, rec = TimelineRecorder.state)
+        appCtx = svc.applicationContext
+        notifyWithoutService(svc.applicationContext)
+    }
+
+    /**
+     * No service, so no handle: a paused recording still keeps the notification (with its
+     * Finish / Emergency stop) and says honestly that it waits for accessibility; otherwise it goes.
+     */
+    private fun notifyWithoutService(ctx: Context) {
+        val rec = TimelineRecorder.state
+        HandleNotifier.update(ctx, wanted = rec != RecState.OFF, hidden = false, rec = rec, restarting = TimelineRecorder.autoPaused)
     }
 
     fun onForeground(svc: MuseAccessibilityService, pkg: String) {
@@ -185,7 +200,7 @@ object HandleController {
     /** Re-evaluates and (re)draws the handle. Safe to call from any thread, any number of times. */
     fun refresh() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { refresh() }; return }
-        val svc = MuseAccessibilityService.instance ?: return
+        val svc = MuseAccessibilityService.instance ?: run { appCtx?.let { notifyWithoutService(it) }; return }
         val i = inputs(svc)
         val v = HandlePolicy.view(i)
         HandleNotifier.update(svc.applicationContext, HandlePolicy.notifyWanted(i), i.now < hiddenUntil, i.rec)
@@ -268,13 +283,17 @@ object HandleController {
     }
 
     fun perform(ctx: Context, action: RailAction) {
+        // Correlation only (which tool was tapped, when); rate limited, never what is on screen.
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "rail_${action.name.lowercase()}")
         when (action) {
             RailAction.ALLOW_APP -> if (lastFg !in HandlePolicy.SYSTEM_UI) {
                 SessionController.allowForeground(ctx)?.let { BridgeHub.log("allowlisted $it from the handle") }
             }
             RailAction.REC_START -> TimelineRecorder.start(ctx, BridgeSettings(ctx).recordFrames)?.let { SessionController.say(ctx, it) }
             RailAction.REC_PAUSE -> TimelineRecorder.pause(ctx)
-            RailAction.REC_RESUME -> TimelineRecorder.resume(ctx)
+            RailAction.REC_RESUME -> TimelineRecorder.resume(ctx)?.let { SessionController.say(ctx, it) }
+            // Opened inside the rail itself (EdgeHandle keeps it open); nothing to do here.
+            RailAction.MORE -> return
             RailAction.REC_STOP -> TimelineRecorder.stop(ctx)
             RailAction.CAPTURE -> SessionController.capture(ctx)
             RailAction.MARK -> SessionController.mark(ctx)
@@ -333,6 +352,12 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
 
     private var rail: RailLayout? = null
     private var railLp: WindowManager.LayoutParams? = null
+    /** Rail parts: scrollable cards on top, fixed action footer (tools, Messages/Hide, Finish) below. */
+    private var railScroll: MaxHeightScroll? = null
+    private var railContent: LinearLayout? = null
+    private var railFooter: LinearLayout? = null
+    /** "More" was tapped: every context tool is shown until the rail closes. */
+    private var moreOpen = false
     private var expanded = false
     private var escape = false
     private var lastTouch = 0L
@@ -375,11 +400,13 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         if (isShown && svc.overlays.contains(tab)) return true
         positionTab(update = false)
         isShown = svc.overlays.add(tab, tabLp)
+        if (isShown) A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "handle_add")
         return isShown
     }
 
     fun hide() {
         collapse()
+        if (isShown) A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "handle_remove")
         svc.overlays.remove(tab)
         isShown = false
     }
@@ -579,6 +606,10 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         rail?.let { svc.overlays.remove(it) }
         rail = null
         railLp = null
+        railScroll = null
+        railContent = null
+        railFooter = null
+        moreOpen = false
         expanded = false
         finishArmedAt = null
     }
@@ -634,20 +665,35 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             background = Trail.overlaySurface(ctx)
             setPadding(Flat.dp(ctx, 12), Flat.dp(ctx, 10), Flat.dp(ctx, 12), Flat.dp(ctx, 10))
         }
-        col.removeAllViews()
+        // Built once per open rail and reused, so the scroll position survives redraws.
+        if (railScroll?.parent !== col || railContent == null || railFooter?.parent !== col) {
+            col.removeAllViews()
+            val sc = MaxHeightScroll(ctx).apply { isFocusable = false; isVerticalScrollBarEnabled = true }
+            val content = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            val footer = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            sc.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            col.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            col.addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            railScroll = sc; railContent = content; railFooter = footer
+        }
+        val scroll = railScroll!!
+        val content = railContent!!
+        val footer = railFooter!!
+        content.removeAllViews()
+        footer.removeAllViews()
         countdown = null
 
         // Header: state + app in front.
         val fgShort = HandleController.lastFg.substringAfterLast('.').ifEmpty { "—" }
-        col.addView(Flat.micro(ctx, "MUSE BRIDGE · " + tr("handle.glyph_${view.glyph.name.lowercase()}"), Flat.BONE))
-        col.addView(TextView(ctx).apply {
+        content.addView(Flat.micro(ctx, "MUSE BRIDGE · " + tr("handle.glyph_${view.glyph.name.lowercase()}"), Flat.BONE))
+        content.addView(TextView(ctx).apply {
             text = if (view.mode == HandleMode.DIMMED) tr("rail.not_allowed", fgShort) else tr("rail.app", fgShort)
             setTextColor(if (view.mode == HandleMode.DIMMED) Flat.WARN else Flat.MUTE)
             textSize = 12.5f
             setPadding(0, Flat.dp(ctx, 2), 0, Flat.dp(ctx, 4))
         })
         SessionController.statusMessage.takeIf { it.isNotEmpty() }?.let { m ->
-            col.addView(TextView(ctx).apply {
+            content.addView(TextView(ctx).apply {
                 text = m
                 setTextColor(Flat.TEXT)
                 textSize = 13f
@@ -658,24 +704,33 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         }
 
         // Temporary result of the last choice (detail, earlier results, dismiss), then ready options.
-        if (!escape) view.result?.let { col.addView(resultCard(it, HandleController.earlierResults(it))) }
+        if (!escape) view.result?.let { content.addView(resultCard(it, HandleController.earlierResults(it))) }
 
         // Ready options first (affirmation-first), never in the escape menu.
         if (!escape) {
             val opts = OptionCenter.ready(ctx, HandleController.lastFg)
-            if (opts.isNotEmpty()) col.addView(optionCard(opts))
+            if (opts.isNotEmpty()) content.addView(optionCard(opts))
         }
 
-        // Actions, two per row; Finish always last, full width.
-        val actions = HandlePolicy.railActions(i, escape)
+        // Actions live in the fixed footer, two per row: context tools (never cut silently: on a
+        // short screen the rest sits behind "More"), then Messages + Hide, then Finish full width.
+        val maxCtx = HandlePolicy.maxContextFor((h / ctx.resources.displayMetrics.density).toInt())
+        val actions = HandlePolicy.railActions(i, escape, maxCtx, moreOpen)
+        val hidden = HandlePolicy.overflow(i, maxCtx).size
         val rest = actions.filter { it != RailAction.FINISH }
-        rest.chunked(2).forEach { pair ->
-            col.addView(Flat.row(ctx, *pair.map { a -> compactButton(actionLabel(a)) { HandleController.perform(ctx, a) } }.toTypedArray()))
+        val groups = if (escape) listOf(rest) else listOf(rest.filter { it !in HandlePolicy.FIXED_TAIL }, rest.filter { it in HandlePolicy.FIXED_TAIL })
+        groups.forEach { g ->
+            g.chunked(2).forEach { pair ->
+                footer.addView(Flat.row(ctx, *pair.map { a ->
+                    if (a == RailAction.MORE) compactButton(tr("rail.more", hidden), Flat.Kind.QUIET) { openMore() }
+                    else compactButton(actionLabel(a)) { HandleController.perform(ctx, a) }
+                }.toTypedArray()))
+            }
         }
         if (RailAction.FINISH in actions) {
             // Two taps (see FinishGuard): a stray tap next to the tab can never end the session.
             val armed = FinishGuard.armed(finishArmedAt, System.currentTimeMillis())
-            col.addView(compactButton(tr(if (armed) "rail.finish_confirm" else RailAction.FINISH.key), Flat.Kind.QUIET) { onFinishTap() }.apply {
+            footer.addView(compactButton(tr(if (armed) "rail.finish_confirm" else RailAction.FINISH.key), Flat.Kind.QUIET) { onFinishTap() }.apply {
                 setTextColor(if (armed) Flat.WARN else Flat.BONE)
             })
         }
@@ -687,19 +742,33 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         lp.width = minOf(w - tabW - Flat.dp(ctx, 24), Flat.dp(ctx, 300))
         val side = if (edge == Edge.LEFT) Gravity.START else Gravity.END
         lp.x = tabW + Flat.dp(ctx, 6)
-        if (tabLp.y > h / 2) {
-            // Lower half: grow upwards from the tab's bottom edge, clear of the gesture area.
-            lp.gravity = Gravity.BOTTOM or side
-            lp.y = maxOf(Flat.dp(ctx, HandlePolicy.BOTTOM_RESERVE_DP), h - (tabLp.y + hPx))
-        } else {
-            lp.gravity = Gravity.TOP or side
-            lp.y = tabLp.y
-        }
+        // Fit on screen: the cards scroll, the footer never leaves the screen (small/landscape screens).
+        val topInset = Flat.dp(ctx, 48)
+        val bottomMargin = Flat.dp(ctx, RAIL_BOTTOM_MARGIN_DP)
+        val innerW = (lp.width - col.paddingLeft - col.paddingRight).coerceAtLeast(1)
+        footer.measure(View.MeasureSpec.makeMeasureSpec(innerW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val availInner = h - topInset - bottomMargin - col.paddingTop - col.paddingBottom
+        scroll.maxH = (availInner - footer.measuredHeight).coerceAtLeast(Flat.dp(ctx, 40))
+        col.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((h - topInset - bottomMargin).coerceAtLeast(1), View.MeasureSpec.AT_MOST))
+        lp.gravity = Gravity.TOP or side
+        lp.y = HandlePolicy.railY(tabLp.y, hPx, col.measuredHeight, h, topInset, bottomMargin)
         if (rail == null) {
-            if (svc.overlays.add(col, lp)) { rail = col; railLp = lp } else { expanded = false; BridgeHub.log("option rail could not be shown") }
+            if (svc.overlays.add(col, lp)) { rail = col; railLp = lp } else {
+                expanded = false
+                railScroll = null; railContent = null; railFooter = null
+                BridgeHub.log("option rail could not be shown")
+            }
         } else {
             svc.overlays.update(col, lp)
         }
+    }
+
+    /** "More": shows every context tool in the footer; the rail stays open (closes as usual). */
+    private fun openMore() {
+        moreOpen = true
+        lastTouch = System.currentTimeMillis()
+        buildRail()
     }
 
     private val finishDisarm = Runnable { finishArmedAt = null; if (expanded) buildRail() }
@@ -832,6 +901,23 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         val r = OptionCenter.choose(ctx, o.id, idx)
         if (r == OptionCheck.OK) collapse() else buildRail()
     }
+
+    companion object {
+        /** Space kept free below the rail (gesture bar / navigation buttons). */
+        const val RAIL_BOTTOM_MARGIN_DP = 24
+    }
+}
+
+/** Scroll area of the rail: never taller than [maxH], so the action footer below it stays on screen. */
+internal class MaxHeightScroll(ctx: Context) : ScrollView(ctx) {
+    var maxH: Int = Int.MAX_VALUE
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val mode = View.MeasureSpec.getMode(heightMeasureSpec)
+        val size = View.MeasureSpec.getSize(heightMeasureSpec)
+        val cap = if (mode == View.MeasureSpec.UNSPECIFIED) maxH else minOf(size, maxH)
+        super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(cap.coerceAtLeast(0), View.MeasureSpec.AT_MOST))
+    }
 }
 
 /**
@@ -847,8 +933,9 @@ object HandleNotifier {
     const val ACTION_ESTOP = "io.github.atuynee.musebridge.HANDLE_ESTOP"
     private var lastKey: String? = null
 
-    fun update(ctx: Context, wanted: Boolean, hidden: Boolean, rec: RecState) {
-        val key = "$wanted|$hidden|${rec.wire}|${I18n.lang}"
+    /** [restarting] = the accessibility service is away (no handle); the text says so instead of "recording". */
+    fun update(ctx: Context, wanted: Boolean, hidden: Boolean, rec: RecState, restarting: Boolean = false) {
+        val key = "$wanted|$hidden|${rec.wire}|$restarting|${I18n.lang}"
         if (key == lastKey) return
         lastKey = key
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
@@ -862,6 +949,7 @@ object HandleNotifier {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
         val open = PendingIntent.getActivity(ctx, 10, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val text = when {
+            restarting && rec != RecState.OFF -> tr("hn.rec_restarting", RecChurn.RESUME_WINDOW_MS / 1000)
             rec == RecState.RECORDING -> tr("hn.recording")
             rec == RecState.PAUSED -> tr("hn.rec_paused")
             hidden -> tr("hn.hidden")

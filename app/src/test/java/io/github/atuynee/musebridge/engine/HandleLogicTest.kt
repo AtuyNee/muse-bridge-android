@@ -57,7 +57,7 @@ class HandleLogicTest {
             val rail = HandlePolicy.railActions(c)
             assertEquals(RailAction.FINISH, rail.last())
             assertEquals(RailAction.HIDE, rail[rail.size - 2])
-            assertTrue(rail.size <= HandlePolicy.MAX_CONTEXT_ACTIONS + 2)
+            assertTrue(rail.size <= HandlePolicy.MAX_CONTEXT_ACTIONS + HandlePolicy.FIXED_TAIL.size)
         }
         val esc = HandlePolicy.railActions(inputs(), escapeOnly = true)
         assertEquals(listOf(RailAction.PAUSE_AUTOMATION, RailAction.HIDE, RailAction.FINISH), esc)

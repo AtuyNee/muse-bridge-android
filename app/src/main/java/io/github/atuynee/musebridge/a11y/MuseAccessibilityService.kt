@@ -34,12 +34,19 @@ class MuseAccessibilityService : AccessibilityService() {
 
     @Volatile private var shutDown = false
 
+    override fun onCreate() {
+        super.onCreate()
+        A11yDiag.init(this)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        A11yDiag.init(this)
         // The system may deliver a second connect for the same live binding: nothing changed,
         // so neither the generation nor the overlays move (only a real unbind → rebind counts).
         if (instance === this && !shutDown) {
             BridgeHub.log("accessibility service connect repeated for the same binding (generation $generation kept)")
+            A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.CONNECT_REPEAT)
             return
         }
         shutDown = false
@@ -53,8 +60,15 @@ class MuseAccessibilityService : AccessibilityService() {
         generation++
         connectedAt = System.currentTimeMillis()
         BridgeHub.log("accessibility service connected (generation $generation)")
+        val s = A11yDiag.settingsSnapshot(this)
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.CONNECT,
+            (if (lastDisconnectedAt > 0) "gap=${connectedAt - lastDisconnectedAt}ms " else "first ") +
+                "listed=${if (s.first) 1 else 0} others=${s.third} rec=${io.github.atuynee.musebridge.record.TimelineRecorder.state.wire}")
         // A reconnect always builds a fresh, collapsed handle (never a duplicate).
         HandleController.onServiceConnected(this)
+        // A recording paused by a short restart resumes here if every gate still holds.
+        runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.onServiceBack(this) }
+            .onFailure { A11yDiag.exception("rec_back", it) }
         if (io.github.atuynee.musebridge.session.SessionController.state(this).active) {
             io.github.atuynee.musebridge.session.SessionController.say(this, io.github.atuynee.musebridge.engine.tr("session.restored"))
         }
@@ -76,8 +90,19 @@ class MuseAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // An exception here would crash the whole process (and with it the binding): keep the
+        // service alive and leave one rate-limited line in the diagnosis instead.
+        try {
+            handleEvent(event)
+        } catch (e: Exception) {
+            A11yDiag.exception("a11y_event", e)
+        }
+    }
+
+    private fun handleEvent(event: AccessibilityEvent) {
         if (io.github.atuynee.musebridge.record.TimelineRecorder.state != io.github.atuynee.musebridge.engine.RecState.OFF) {
             runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.onEvent(this, event) }
+                .onFailure { A11yDiag.exception("rec_event", it) }
         }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             HandleController.onWindowsChanged(this)
@@ -106,7 +131,7 @@ class MuseAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        shutdown()
+        shutdown("unbind")
         // Ask for onRebind if the system binds again, instead of a destroy/recreate cycle.
         return true
     }
@@ -118,30 +143,40 @@ class MuseAccessibilityService : AccessibilityService() {
     override fun onRebind(intent: android.content.Intent?) {
         super.onRebind(intent)
         BridgeHub.log("accessibility service rebind requested")
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.REBIND)
     }
 
     override fun onDestroy() {
-        shutdown()
+        val first = !shutDown
+        shutdown("destroy")
+        // Destroy after an unbind is the normal end of this instance; alone it is worth its own line.
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.DESTROY, if (first) "without_unbind" else "after_unbind")
         super.onDestroy()
     }
 
-    private fun shutdown() {
+    private fun shutdown(via: String) {
         if (shutDown) return // onUnbind and onDestroy both arrive; tear down exactly once
         shutDown = true
         if (instance === this) instance = null
         lastDisconnectedAt = System.currentTimeMillis()
+        val cause = A11yDiag.causeNow(applicationContext)
+        val s = A11yDiag.settingsSnapshot(applicationContext)
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.UNBIND,
+            "cause=${cause.wire} via=$via listed=${if (s.first) 1 else 0} flag=${if (s.second) 1 else 0} others=${s.third} " +
+                "bound_s=${if (connectedAt > 0) (lastDisconnectedAt - connectedAt) / 1000 else -1} " +
+                "rec=${io.github.atuynee.musebridge.record.TimelineRecorder.state.wire} overlays=${if (::overlays.isInitialized) overlays.count() else 0}")
         if (::executor.isInitialized) executor.cancelAll()
         teach?.stop()
         teach = null
-        // Recording needs this service: stop it honestly (marked "service gone"), keep what was recorded.
-        if (io.github.atuynee.musebridge.record.TimelineRecorder.state != io.github.atuynee.musebridge.engine.RecState.OFF) {
-            runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.stop(applicationContext, "accessibility off") }
-        }
+        // Recording needs this service. A short restart while still enabled pauses it (gap
+        // "accessibility_restarting") and it resumes on reconnect; turned off / kill switch stops it.
+        runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.onServiceGone(applicationContext, s.first && s.second) }
+            .onFailure { A11yDiag.exception("rec_gone", it) }
         // An open shadow panel dies with this binding: close it without inventing a result.
         io.github.atuynee.musebridge.sandbox.ShadowMode.onServiceGone(this)
         HandleController.onServiceGone(this)
         if (::overlays.isInitialized) overlays.removeAll()
-        BridgeHub.log("accessibility service disconnected")
+        BridgeHub.log("accessibility service disconnected (${cause.wire})")
         BridgeHub.changed()
         // accessibility=false, a11y_restarting=true for the grace period (once per shutdown).
         BridgeHub.send(io.github.atuynee.musebridge.bridge.Safety.statusMsg(applicationContext))
@@ -168,6 +203,7 @@ class MuseAccessibilityService : AccessibilityService() {
      * foreground app is not allowlisted.
      */
     fun snapshotState(id: String): Msg.State {
+        A11yDiag.record(io.github.atuynee.musebridge.engine.DiagKind.ACTION, "daemon_snapshot")
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: currentPackage
         if (settings.paused) return Msg.State(id, pkg, null, true, false, "paused")
@@ -221,6 +257,16 @@ class MuseAccessibilityService : AccessibilityService() {
 
         /** Packages seen in the foreground recently (for the allowlist picker). */
         val recentPackages = LinkedHashSet<String>()
+
+        /**
+         * Deliberate turn-off by the emergency stop: the following unbind is attributed to it in
+         * the diagnosis ([DisconnectCause.DISABLE_SELF]) instead of looking like churn.
+         */
+        fun disableSelfForEmergency() {
+            val svc = instance ?: return
+            A11yDiag.markDisableSelf()
+            svc.disableSelf()
+        }
 
         fun isEnabledInSettings(ctx: Context): Boolean {
             val enabled = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false

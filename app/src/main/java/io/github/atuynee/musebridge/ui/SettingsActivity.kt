@@ -2,7 +2,6 @@ package io.github.atuynee.musebridge.ui
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -44,6 +43,7 @@ class SettingsActivity : Activity() {
     private lateinit var bridgeStatus: LinearLayout
     private lateinit var safety: LinearLayout
     private lateinit var logView: TextView
+    private lateinit var diagView: TextView
     private val main = Handler(Looper.getMainLooper())
     private val listener: () -> Unit = { runOnUiThread { if (!isFinishing) refreshDynamic() } }
     /** Channel status must never be stale: a11y connect/disconnect has no listener, so poll while visible. */
@@ -170,6 +170,23 @@ class SettingsActivity : Activity() {
         val log = Flat.panel(col, tr("dash.log"))
         logView = Flat.label(this, "", mono = true, sizeSp = 11f)
         log.addView(logView)
+
+        // Accessibility churn diagnosis: bounded, persistent, no screen data (see A11yDiag).
+        val diag = Flat.panel(col, tr("diag.panel"))
+        diag.addView(Flat.caption(this, tr("diag.caption")))
+        diagView = Flat.label(this, "", mono = true, sizeSp = 10.5f)
+        diag.addView(diagView)
+        diag.addView(Flat.row(this,
+            Flat.button(this, tr("diag.copy")) {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Muse Bridge diagnosis", io.github.atuynee.musebridge.a11y.A11yDiag.report(this)))
+                Flat.toast(this, tr("diag.copied"))
+            },
+            Flat.button(this, tr("diag.clear"), Flat.Kind.QUIET) {
+                io.github.atuynee.musebridge.a11y.A11yDiag.clear(this)
+                refreshDynamic()
+            }
+        ))
         col.addView(Flat.caption(this, tr("dash.footer")))
     }
 
@@ -203,18 +220,11 @@ class SettingsActivity : Activity() {
             checklist.addView(Flat.status(this, if (done) true else if (st == cur) null else false, tr(st.key)))
         }
         checklist.addView(Flat.caption(this, if (cur == null) tr("wiz.all_done") else tr("wiz.next", tr(cur.key))))
+        // One tap to the most specific page Android allows; the app cannot switch the service on itself.
         checklist.addView(Flat.button(this, tr("dash.open_a11y")) {
-            if (!a11yOn) {
-                AlertDialog.Builder(this)
-                    .setTitle(tr("dash.a11y_dialog_title"))
-                    .setMessage(tr(if (a11yListed) "home.a11y_stuck_msg" else "dash.a11y_dialog_msg"))
-                    .setPositiveButton(tr("dash.open_settings")) { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                    .setNegativeButton(tr("dash.not_now"), null)
-                    .show()
-            } else {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+            if (io.github.atuynee.musebridge.a11y.A11ySettingsLink.open(this) == "none") Flat.toast(this, tr("home.a11y_no_settings"))
         })
+        if (!a11yOn) checklist.addView(Flat.caption(this, tr(if (a11yListed) "home.a11y_stuck_msg" else "home.a11y_how")))
 
         val overlay = Settings.canDrawOverlays(this)
         checklist.addView(Flat.status(this, overlay, if (overlay) tr("dash.overlay_on") else tr("dash.overlay_off")))
@@ -304,5 +314,16 @@ class SettingsActivity : Activity() {
         safety.addView(Flat.caption(this, tr("dash.estop_caption")))
 
         logView.text = BridgeHub.recentLog(15).joinToString("\n").ifEmpty { tr("dash.log_empty") }
+        diagView.text = diagText()
+    }
+
+    /** Key facts first (generation, bound/listed, last cause, counts), then the newest transitions. */
+    private fun diagText(): String {
+        val s = io.github.atuynee.musebridge.a11y.A11yDiag.summary(this)
+        val head = listOf("gen", "bound", "listed", "a11y_flag", "others", "rec", "rec_reason", "last_disconnect",
+            "last_gap_ms", "disconnects", "crashes", "last_exit", "last_exception", "last_trigger", "battery_exempt", "bg_restricted", "pid", "proc_uptime_s")
+            .mapNotNull { k -> s[k]?.let { "$k=$it" } }.joinToString("  ")
+        val lines = io.github.atuynee.musebridge.a11y.A11yDiag.lines(12)
+        return head + "\n" + lines.joinToString("\n").ifEmpty { tr("dash.log_empty") }
     }
 }
