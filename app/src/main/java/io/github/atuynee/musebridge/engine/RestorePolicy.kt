@@ -35,11 +35,11 @@ object RestorePolicy {
         )
     }
 
-    /** Preview lines that need the user's attention before they choose Replace. */
+    /** Preview lines that need the user's attention before they choose Replace (UI language). */
     fun warnings(local: JObj, backup: JObj): List<String> = buildList {
-        if (backup["allow_all"] == true && local["allow_all"] != true) add("Replace turns ON \"allow all apps\" (the backup had it enabled).")
+        if (backup["allow_all"] == true && local["allow_all"] != true) add(tr("restore.w_allow_all"))
         val dropped = ((backup["allowlist"] as? List<*>)?.size ?: 0) - list(backup).size
-        if (dropped > 0) add("$dropped invalid allowlist entr${if (dropped == 1) "y" else "ies"} will be ignored.")
-        if (local["paused"] == true) add("Automation stays paused after restore.")
+        if (dropped > 0) add(tr(if (dropped == 1) "restore.w_dropped_one" else "restore.w_dropped_many", dropped))
+        if (local["paused"] == true) add(tr("restore.w_paused"))
     }
 }

@@ -16,7 +16,10 @@ object BridgeHub {
         AUTHENTICATING("authenticating…"),
         CONNECTED("connected"),
         BACKOFF("reconnecting (backoff)"),
-        AUTH_FAILED("auth failed — check token")
+        AUTH_FAILED("auth failed — check token");
+
+        /** [label] stays English for the log; screens and the notification use this. */
+        val uiLabel: String get() = io.github.atuynee.musebridge.engine.tr("conn.$name")
     }
 
     data class ChatEntry(val from: String, val text: String, val timeMs: Long, val context: String? = null)

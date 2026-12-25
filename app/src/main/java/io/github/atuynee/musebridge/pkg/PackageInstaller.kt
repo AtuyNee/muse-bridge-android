@@ -18,6 +18,7 @@ import io.github.atuynee.musebridge.engine.PackageVerifier
 import io.github.atuynee.musebridge.engine.ReportLevel
 import io.github.atuynee.musebridge.engine.StoryboardGraph
 import io.github.atuynee.musebridge.engine.VerifyResult
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -308,17 +309,17 @@ object PackageInstaller {
         BridgeHub.log("uninstalled package ${pkg.name}")
     }
 
-    /** One-paragraph text used by the overlay approval (daemon-initiated installs). */
+    /** One-paragraph text used by the overlay approval (daemon-initiated installs), in the UI language. */
     fun summary(p: ParsedPackage): String = buildString {
         append("${p.manifest.name} ${p.manifest.version}")
-        if (p.manifest.author.isNotBlank()) append(" by ${p.manifest.author}")
-        append("\nfrom ${p.sourceLabel}")
-        append("\n${p.verify.status.label}")
-        if (p.insecureSource) append(" · unencrypted http")
-        append("\n${p.modes.size} mode(s), ${p.modes.sumOf { it.graph.steps.size }} steps")
+        if (p.manifest.author.isNotBlank()) append(tr("pkgsum.by", p.manifest.author))
+        append("\n" + tr("pkgsum.from", p.sourceLabel))
+        append("\n" + tr("checksum.${p.verify.status.name}"))
+        if (p.insecureSource) append(tr("pkgsum.http"))
+        append("\n" + tr("pkgsum.modes", p.modes.size, p.modes.sumOf { it.graph.steps.size }))
         val unsupported = p.notes.count { it.level == ReportLevel.UNSUPPORTED }
-        if (unsupported > 0) append(", $unsupported unsupported node(s)")
-        if (p.manifest.capabilities.isNotEmpty()) append("\nneeds: ${p.manifest.capabilities.joinToString()}")
-        if (p.manifest.apps.isNotEmpty()) append("\napps: ${p.manifest.apps.joinToString()} (not auto-allowlisted)")
+        if (unsupported > 0) append(tr("pkgsum.unsupported", unsupported))
+        if (p.manifest.capabilities.isNotEmpty()) append("\n" + tr("pkgsum.needs", p.manifest.capabilities.joinToString()))
+        if (p.manifest.apps.isNotEmpty()) append("\n" + tr("pkgsum.apps", p.manifest.apps.joinToString()))
     }
 }

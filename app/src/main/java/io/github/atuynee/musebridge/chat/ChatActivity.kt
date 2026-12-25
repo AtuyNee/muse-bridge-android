@@ -6,6 +6,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.engine.Msg
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -20,22 +21,22 @@ class ChatActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = Flat.screen(this, "Chat with agent", "through the bridge daemon")
-        status = Flat.panel(col, "Connection")
-        val conv = Flat.panel(col, "Conversation")
+        val col = Flat.screen(this, tr("title.chat"), tr("chat.subtitle"))
+        status = Flat.panel(col, tr("chat.conn_panel"))
+        val conv = Flat.panel(col, tr("chat.conv_panel"))
         log = Flat.label(this, "", mono = true, sizeSp = 13f)
         conv.addView(log)
-        val compose = Flat.panel(col, "Message")
-        val input = Flat.field(this, "Type a message for the agent", multiLine = true)
+        val compose = Flat.panel(col, tr("chat.msg_panel"))
+        val input = Flat.field(this, tr("chat.hint"), multiLine = true)
         compose.addView(input)
-        compose.addView(Flat.button(this, "Send", Flat.Kind.PRIMARY) {
+        compose.addView(Flat.button(this, tr("chat.send"), Flat.Kind.PRIMARY) {
             val text = input.text.toString().trim()
             if (text.isEmpty()) return@button
             if (BridgeHub.send(Msg.Chat(BridgeHub.newId("c"), text, "user"))) {
                 BridgeHub.addChat(BridgeHub.ChatEntry("you", text, System.currentTimeMillis()))
                 input.setText("")
             } else {
-                Flat.toast(this, "Not sent: the bridge is not connected.")
+                Flat.toast(this, tr("chat.not_sent"))
             }
         })
     }
@@ -54,11 +55,12 @@ class ChatActivity : Activity() {
     private fun refresh() {
         status.removeAllViews()
         val ok = BridgeHub.conn == BridgeHub.Conn.CONNECTED
-        status.addView(Flat.status(this, ok, "Daemon: ${BridgeHub.conn.label} ${BridgeHub.connDetail}"))
-        if (!ok) status.addView(Flat.caption(this, "Start the bridge on the dashboard to chat."))
+        status.addView(Flat.status(this, ok, tr("dash.ch_daemon", "${BridgeHub.conn.uiLabel} ${BridgeHub.connDetail}")))
+        if (!ok) status.addView(Flat.caption(this, tr("chat.start_hint")))
         val entries = BridgeHub.chat()
-        log.text = if (entries.isEmpty()) "(no messages yet)" else entries.joinToString("\n\n") {
-            "[${fmt.format(Date(it.timeMs))}] ${it.from}:\n${it.text}"
+        // "you" is the stored sender id of the user's own messages; the agent's name is shown as sent.
+        log.text = if (entries.isEmpty()) tr("chat.empty") else entries.joinToString("\n\n") {
+            "[${fmt.format(Date(it.timeMs))}] ${if (it.from == "you") tr("chat.you") else it.from}:\n${it.text}"
         }
     }
 }

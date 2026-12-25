@@ -15,6 +15,7 @@ import io.github.atuynee.musebridge.engine.PackageUrls
 import io.github.atuynee.musebridge.pkg.PackageInstaller
 import io.github.atuynee.musebridge.pkg.PackageRegistry
 import io.github.atuynee.musebridge.run.AutoRunner
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 import kotlin.concurrent.thread
 
@@ -122,12 +123,13 @@ class CommandRouter(ctx: Context) {
             reply("rejected", parsed.blocking.joinToString("; "), parsed)
             return
         }
-        val question = "The agent wants to install a package.\n" +
-            (if (m.note.isNotBlank()) "Agent note: ${m.note.take(200)}\n" else "") +
+        // Approval overlay in the UI language; the package summary itself is engine output (English).
+        val question = tr("router.install_q") + "\n" +
+            (if (m.note.isNotBlank()) tr("router.agent_note", m.note.take(200)) + "\n" else "") +
             PackageInstaller.summary(parsed) +
-            "\nApps are NOT added to the allowlist; review the modes in the sandbox before running."
+            "\n" + tr("router.install_tail")
         main.post {
-            val shown = AffirmationOverlay.showLocal(app, question, listOf("Install", "Cancel"), 60_000) { choice, how ->
+            val shown = AffirmationOverlay.showLocal(app, question, listOf(tr("router.install"), tr("common.cancel")), 60_000) { choice, how ->
                 when (choice) {
                     0 -> thread(name = "mb-daemon-install2") {
                         try {
@@ -235,16 +237,17 @@ class CommandRouter(ctx: Context) {
             BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "paused", 0, "automation is paused")); return
         }
         val unsupported = g.steps.count { it.note?.startsWith("UNSUPPORTED") == true }
-        val q = "The agent wants to run mode \"${g.name}\" (${g.steps.size} steps, max ${m.maxSteps} actions)." +
-            (if (unsupported > 0) "\n$unsupported unsupported step(s) will stop and ask you." else "") +
-            "\nYou can stop it any time from the AUTO RUN panel or the notification."
-        val shown = AffirmationOverlay.showLocal(app, q, listOf("Run", "Cancel"), 45_000) { choice, how ->
+        // Approval overlay: user-facing, so in the UI language (replies to the daemon stay English).
+        val q = tr("router.run_q", g.name, g.steps.size, m.maxSteps) +
+            (if (unsupported > 0) "\n" + tr("sbx.auto_unsupported", unsupported) else "") +
+            "\n" + tr("router.run_tail")
+        val shown = AffirmationOverlay.showLocal(app, q, listOf(tr("sbx.run"), tr("common.cancel")), 45_000) { choice, how ->
             if (choice != 0) {
                 val (st, why) = if (choice == null) noAnswer(how) else "declined" to "user declined"
                 BridgeHub.send(Msg.RunResult(m.id, m.storyboard, st, 0, "$why; nothing ran"))
                 return@showLocal
             }
-            AutoRunner(svc, m.storyboard, m.maxSteps, onProgress = { BridgeHub.log("mode ${g.name}: $it") }) { status, steps, detail ->
+            AutoRunner(svc, m.storyboard, m.maxSteps, onProgress = { BridgeHub.log("mode ${g.name}: $it") }) { status, steps, detail, _ ->
                 BridgeHub.send(Msg.RunResult(m.id, m.storyboard, status, steps, detail))
             }.start()
         }

@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import io.github.atuynee.musebridge.engine.NPoint
 import io.github.atuynee.musebridge.engine.Polygon
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
 
 /**
@@ -57,7 +58,7 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
         canvas.drawColor(Flat.PINK_SOFT)
         val b = bitmap
         if (b == null) {
-            canvas.drawText("No image", Flat.dp(context, 12).toFloat(), Flat.dp(context, 24).toFloat(), hint)
+            canvas.drawText(tr("kf.no_image"), Flat.dp(context, 12).toFloat(), Flat.dp(context, 24).toFloat(), hint)
             return
         }
         val scale = minOf(width.toFloat() / b.width, height.toFloat() / b.height)

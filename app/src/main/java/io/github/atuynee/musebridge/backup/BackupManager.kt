@@ -5,6 +5,8 @@ import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.engine.ChecksumStatus
 import io.github.atuynee.musebridge.engine.GraphHistory
+import io.github.atuynee.musebridge.engine.I18n
+import io.github.atuynee.musebridge.engine.Lang
 import io.github.atuynee.musebridge.engine.Json
 import io.github.atuynee.musebridge.engine.PackageArchive
 import io.github.atuynee.musebridge.engine.PackageManifest
@@ -129,17 +131,18 @@ object BackupManager {
         val tokenSaved = token != null && BridgeSettings(ctx).saveToken(token)
         val reg = PackageRegistry(ctx)
         if (replace) reg.save(p.packages) else reg.save((reg.list().associateBy { it.id } + p.packages.associateBy { it.id }).values.toList())
-        val summary = "${if (replace) "Replaced" else "Merged"}: $added storyboard(s) restored" +
-            (if (kept > 0) ", $kept kept (local copy newer)" else "") +
-            ", settings ${if (replace) "replaced (pause never turned off)" else "merged"}" +
+        // Same keys twice: English for the log, the UI language for the status line returned.
+        fun summary(lang: Lang): String = I18n.t(lang, if (replace) "bk.r_replaced" else "bk.r_merged", added) +
+            (if (kept > 0) I18n.t(lang, "bk.r_kept", kept) else "") +
+            I18n.t(lang, if (replace) "bk.r_settings_replaced" else "bk.r_settings_merged") +
             (when {
-                tokenSaved -> ", token restored (encrypted with Android Keystore)"
-                token != null -> ", token NOT restored (Android Keystore unavailable; re-enter it on the dashboard)"
-                p.hasToken -> ", token skipped"
+                tokenSaved -> I18n.t(lang, "bk.r_token_restored")
+                token != null -> I18n.t(lang, "bk.r_token_failed")
+                p.hasToken -> I18n.t(lang, "bk.r_token_skipped")
                 else -> ""
             })
-        BridgeHub.log("backup restore: $summary")
-        return summary
+        BridgeHub.log("backup restore: ${summary(Lang.EN)}")
+        return summary(I18n.lang)
     }
 
     /** Preview warnings for the settings part (e.g. Replace would enable "allow all apps"). */

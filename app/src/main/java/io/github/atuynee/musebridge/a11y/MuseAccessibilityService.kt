@@ -35,6 +35,7 @@ class MuseAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         settings = BridgeSettings(this)
+        settings.applyLanguage() // overlays may appear before any screen has loaded the setting
         executor = GestureExecutor(this)
         overlays = OverlayHost(this)
         instance = this

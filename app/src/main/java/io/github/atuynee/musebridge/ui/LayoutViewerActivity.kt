@@ -14,11 +14,13 @@ import io.github.atuynee.musebridge.engine.Msg
 import io.github.atuynee.musebridge.engine.asObj
 import io.github.atuynee.musebridge.engine.objList
 import io.github.atuynee.musebridge.engine.str
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.storyboard.CaptureFlow
 
 /**
  * Layout viewer: shows the compact accessibility tree exactly as the daemon would receive it.
- * Capture is user-initiated via a floating button over the target app.
+ * Capture is user-initiated via a floating button over the target app. The tree lines themselves
+ * are wire data (class names, texts, flags) and are not translated.
  */
 class LayoutViewerActivity : Activity() {
     private lateinit var summary: TextView
@@ -26,14 +28,14 @@ class LayoutViewerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = Flat.screen(this, "Layout viewer", "native layout channel · compact JSON")
-        val cap = Flat.panel(col, "Capture")
-        cap.addView(Flat.button(this, "Capture layout from another app", Flat.Kind.PRIMARY) {
-            CaptureFlow.floating(this, "Layout capture", "Open the screen, then press CAPTURE LAYOUT.", "CAPTURE LAYOUT") { svc, panel, done ->
+        val col = Flat.screen(this, tr("title.layout"), tr("layout.subtitle"))
+        val cap = Flat.panel(col, tr("layout.capture_panel"))
+        cap.addView(Flat.button(this, tr("layout.capture_btn"), Flat.Kind.PRIMARY) {
+            CaptureFlow.floating(this, tr("layout.float_title"), tr("layout.float_msg"), tr("layout.float_btn")) { svc, panel, done ->
                 done()
                 val r = svc.snapshotLocal()
                 if (r == null) {
-                    panel.setMessage("No active window to read.")
+                    panel.setMessage(tr("layout.no_window"))
                     return@floating
                 }
                 BridgeHub.lastLayoutJson = Json.stringify(r.tree)
@@ -43,16 +45,16 @@ class LayoutViewerActivity : Activity() {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
             }
         })
-        cap.addView(Flat.caption(this, "Local only: viewing does not send anything. Password fields show as [password] without content."))
+        cap.addView(Flat.caption(this, tr("layout.local_caption")))
         cap.addView(Flat.row(this,
-            Flat.button(this, "Copy JSON") {
+            Flat.button(this, tr("layout.copy_json")) {
                 val j = BridgeHub.lastLayoutJson ?: return@button
                 getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("layout", j))
-                Flat.toast(this, "Copied ${j.length} chars")
+                Flat.toast(this, tr("layout.copied", j.length))
             },
-            Flat.button(this, "Send to daemon") { sendToDaemon() }
+            Flat.button(this, tr("layout.send")) { sendToDaemon() }
         ))
-        val out = Flat.panel(col, "Snapshot")
+        val out = Flat.panel(col, tr("layout.snapshot"))
         summary = Flat.label(this, "", mono = true, bold = true)
         out.addView(summary)
         tree = Flat.label(this, "", mono = true, sizeSp = 11f)
@@ -67,13 +69,13 @@ class LayoutViewerActivity : Activity() {
     private fun render() {
         val j = BridgeHub.lastLayoutJson
         if (j == null) {
-            summary.text = "No snapshot yet."
+            summary.text = tr("layout.none")
             tree.text = ""
             return
         }
         val o = Json.parseObject(j)
-        summary.text = "package ${o.str("package")} · ${o["count"]} nodes · ${o["w"]}×${o["h"]}" +
-            if (o["truncated"] == true) " · TRUNCATED" else ""
+        summary.text = tr("layout.summary", o.str("package"), o["count"], o["w"], o["h"]) +
+            if (o["truncated"] == true) tr("layout.truncated") else ""
         val lines = mutableListOf<String>()
         fun walk(n: JObj?, depth: Int) {
             if (n == null || lines.size > 400) return
@@ -99,15 +101,15 @@ class LayoutViewerActivity : Activity() {
     }
 
     private fun sendToDaemon() {
-        val j = BridgeHub.lastLayoutJson ?: return Flat.toast(this, "Capture first.")
+        val j = BridgeHub.lastLayoutJson ?: return Flat.toast(this, tr("layout.capture_first"))
         val o = Json.parseObject(j)
         val pkg = o.str("package")
         val s = BridgeSettings(this)
         if (s.paused || !s.isPackageAllowed(pkg, packageName)) {
-            Flat.toast(this, "Not sent: '$pkg' is not allowlisted or automation is paused.")
+            Flat.toast(this, tr("layout.not_allowed", pkg))
             return
         }
         val ok = BridgeHub.send(Msg.State(BridgeHub.newId("manual"), pkg, o, false, true, "sent manually from Layout viewer"))
-        Flat.toast(this, if (ok) "Sent." else "Not sent: bridge not connected.")
+        Flat.toast(this, if (ok) tr("common.sent") else tr("common.not_connected"))
     }
 }

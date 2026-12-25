@@ -116,12 +116,12 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
     fun setTitle(t: String) { title.text = "▌$t" }
     fun setMessage(t: String) { message.text = t }
 
-    /** Buttons laid out two per row. */
-    fun setButtons(vararg items: Pair<String, () -> Unit>) {
+    /** Buttons laid out two per row; labels in [quiet] (stop / cancel) get the quiet style. */
+    fun setButtons(vararg items: Pair<String, () -> Unit>, quiet: Set<String> = emptySet()) {
         buttons.removeAllViews()
         items.toList().chunked(2).forEach { chunk ->
             val views = chunk.map { (label, action) ->
-                Flat.button(ctx, label, if (label.contains("Stop", true) || label.contains("Cancel", true)) Flat.Kind.QUIET else Flat.Kind.NORMAL) { action() }
+                Flat.button(ctx, label, if (label in quiet) Flat.Kind.QUIET else Flat.Kind.NORMAL) { action() }
             }
             buttons.addView(Flat.row(ctx, *views.toTypedArray()))
         }

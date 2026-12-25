@@ -23,6 +23,8 @@ import io.github.atuynee.musebridge.engine.StoryboardGraph
 import io.github.atuynee.musebridge.engine.Template
 import io.github.atuynee.musebridge.engine.Verdict
 import io.github.atuynee.musebridge.engine.WaitStatus
+import io.github.atuynee.musebridge.engine.tr
+import io.github.atuynee.musebridge.engine.uiLabel
 import io.github.atuynee.musebridge.storyboard.CaptureFlow
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 
@@ -81,23 +83,23 @@ object ShadowMode {
         val store = StoryboardStore(activity)
         val g = store.load(graphId)?.graph ?: return
         if (!ScreenGrabber.supported) {
-            onResult("Shadow mode needs screenshots. " + ScreenGrabber.FALLBACK_MESSAGE)
+            onResult(tr("shadow.needs_shots", tr("shot.fallback")))
             return
         }
         val templates = SandboxLogic.loadTemplates(store, g)
         // Keyframe steps and colour-only (ColorMatch) steps; anything else cannot be judged on a frame.
         val entries = ShadowPlan.entries(g, templates.keys)
         if (entries.isEmpty()) {
-            onResult("No step has a keyframe image or a colour (ColorMatch) condition yet.")
+            onResult(tr("shadow.no_steps"))
             return
         }
         var observer: LiveObserver? = null
-        CaptureFlow.floating(activity, "SHADOW MODE · taps nothing", "Open the target screen and press CHECK.", "CHECK SCREEN") { svc, panel, done ->
+        CaptureFlow.floating(activity, tr("shadow.title"), tr("shadow.msg"), tr("shadow.btn")) { svc, panel, done ->
             val obsr = observer ?: LiveObserver(svc).also { observer = it }
             obsr.observe(true, templates) { obs, snap ->
                 done()
                 if (snap.error != null) {
-                    panel.setMessage("Error: ${snap.error}")
+                    panel.setMessage(tr("shadow.error", snap.error))
                     return@observe
                 }
                 val lines = mutableListOf<String>()
@@ -112,10 +114,10 @@ object ShadowMode {
                     val checks = j.colors
                     val col = when {
                         e.colors.isEmpty() -> ""
-                        checks == null -> " · colour: no frame"
-                        else -> " · colour " + checks.joinToString("; ") { it.describe() }
+                        checks == null -> tr("shadow.color_noframe")
+                        else -> tr("shadow.color", checks.joinToString("; ") { it.describe() })
                     }
-                    lines.add("${s.name}: $kf${if (j.acting) "ACT" else "no"}$col")
+                    lines.add("${s.name}: $kf${if (j.acting) tr("shadow.act") else tr("shadow.no")}$col")
                 }
                 val (w, h) = svc.screenSize()
                 val b = ShadowPlan.best(judgements)
@@ -125,30 +127,32 @@ object ShadowMode {
                         val r = c.condition.roi.clamped()
                         val pct = "%.3f%%".format(c.fraction * 100)
                         ShadowRegion.flash(svc, (r.left * w).toFloat(), (r.top * h).toFloat(), (r.right * w).toFloat(), (r.bottom * h).toFloat(),
-                            "${j.entry.step.name.take(20)} · ${if (c.matched) "colour matched" else "colour NOT matched"} $pct", c.matched)
+                            "${j.entry.step.name.take(20)} · ${if (c.matched) tr("shadow.matched") else tr("shadow.not_matched")} $pct", c.matched)
                     }
                     // Planned tap of every marked colour step (the chosen step gets the main marker below).
                     if (j !== b) {
                         val a = SandboxLogic.liveAction(j.entry.step, j.match)
                         SandboxLogic.point(a)?.let { pt ->
                             ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
-                                "plan · " + (a?.describe() ?: ""), j.acting)
+                                tr("shadow.plan", a?.describe() ?: ""), j.acting)
                         }
                     }
                 }
                 val summary = if (b == null) {
-                    "No actionable step recognized."
+                    tr("shadow.none")
                 } else {
                     val a = SandboxLogic.liveAction(b.entry.step, b.match)
                     val pt = SandboxLogic.point(a)
                     if (pt != null) {
                         ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(),
-                            (if (b.acting) "WOULD " else "candidate · ") + (a?.describe() ?: ""), b.acting)
+                            tr(if (b.acting) "shadow.would_marker" else "shadow.candidate", a?.describe() ?: ""), b.acting)
                     }
-                    (if (b.acting) "Would run: " else "Would NOT act (${b.reason}): ") + "${b.entry.step.name} → ${a?.describe() ?: "(observe)"}"
+                    val planned = a?.describe() ?: tr("common.observe")
+                    if (b.acting) tr("shadow.would_run", b.entry.step.name, planned)
+                    else tr("shadow.would_not", b.reason, b.entry.step.name, planned)
                 }
                 panel.setMessage(summary + "\n" + lines.take(6).joinToString("\n"))
-                onResult("shadow: $summary")
+                onResult(tr("shadow.result", summary))
                 BridgeHub.log("shadow: $summary")
             }
         }
@@ -182,7 +186,7 @@ class StepByStep(
 
     fun start() {
         if (graph.steps.isEmpty()) {
-            onResult("Storyboard has no steps.")
+            onResult(tr("sbs.no_steps"))
             return
         }
         val s = CaptureFlow.requireService(activity) ?: return
@@ -190,8 +194,8 @@ class StepByStep(
         stopped = false
         observer = LiveObserver(s)
         panel = FloatingPanel(s)
-        panel.setTitle("STEP-BY-STEP")
-        render("Open the start screen, then press Check.")
+        panel.setTitle(tr("sbs.title"))
+        render(tr("sbs.start_msg"))
         if (!panel.show()) return
         activity.moveTaskToBack(true)
     }
@@ -212,27 +216,29 @@ class StepByStep(
         index = graph.steps.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: return
         alternatives = emptyList()
         clearCheck()
-        render("Switched branch.")
+        render(tr("sbs.switched"))
     }
 
     private fun render(msg: String) {
         if (index >= graph.steps.size) {
-            panel.setMessage("All ${graph.steps.size} steps done.\n$msg")
-            panel.setButtons("Close" to { stop() })
+            panel.setMessage(tr("sbs.all_done", graph.steps.size, msg))
+            panel.setButtons(tr("common.close") to { stop() })
             return
         }
         val s = step
         val note = s.note?.let { "\n$it" } ?: ""
-        val alt = if (alternatives.isEmpty()) "" else "\nOther branches: " + alternatives.mapNotNull { graph.step(it)?.name }.joinToString(" | ")
-        panel.setMessage("Step ${index + 1}/${graph.steps.size}: ${s.name}\n${s.instruction.label} · plan: ${s.plannedAction()?.describe() ?: "(observe)"}$note$alt\n$msg")
+        val alt = if (alternatives.isEmpty()) "" else "\n" + tr("sbs.other_branches", alternatives.mapNotNull { graph.step(it)?.name }.joinToString(" | "))
+        panel.setMessage(tr("sbs.step_msg", index + 1, graph.steps.size, s.name, s.instruction.uiLabel,
+            s.plannedAction()?.describe() ?: tr("common.observe")) + "$note$alt\n$msg")
+        val stopLabel = tr("sbs.stop")
         val buttons = mutableListOf<Pair<String, () -> Unit>>(
-            "Check" to { check() },
-            "Approve & run" to { approve() },
-            "Skip step" to { advance(); clearCheck(); render("Skipped.") },
-            "Stop" to { stop() }
+            tr("sbs.check") to { check() },
+            tr("sbs.approve") to { approve() },
+            tr("sbs.skip") to { advance(); clearCheck(); render(tr("sbs.skipped")) },
+            stopLabel to { stop() }
         )
-        alternatives.take(3).forEach { id -> buttons.add("Go to ${graph.step(id)?.name?.take(18) ?: id}" to { jump(id) }) }
-        panel.setButtons(*buttons.toTypedArray())
+        alternatives.take(3).forEach { id -> buttons.add(tr("sbs.goto", graph.step(id)?.name?.take(18) ?: id) to { jump(id) }) }
+        panel.setButtons(*buttons.toTypedArray(), quiet = setOf(stopLabel))
     }
 
     private fun stop() {
@@ -267,9 +273,9 @@ class StepByStep(
                 SandboxLogic.point(a)?.let { pt ->
                     ShadowMarker.flash(svc, (pt.first * w).toFloat(), (pt.second * h).toFloat(), a?.describe() ?: "", lastDecision?.verdict == Verdict.ACT)
                 }
-                val scoreText = m?.summary() ?: (snap.error ?: "no keyframe image; text conditions only")
-                render("Check: $scoreText\nverdict: ${lastDecision?.verdict ?: "n/a"} · preconditions ${if (lastPreOk) "met" else "NOT met"}")
-                onResult("step ${index + 1} check: $scoreText")
+                val scoreText = m?.summary() ?: (snap.error ?: tr("sbs.no_kf"))
+                render(tr("sbs.check_result", scoreText, lastDecision?.verdict ?: tr("sbs.na"), if (lastPreOk) tr("sbs.met") else tr("sbs.not_met")))
+                onResult(tr("sbs.check_log", index + 1, scoreText))
             }
         }
     }
@@ -279,18 +285,18 @@ class StepByStep(
         val s = step
         val now = System.currentTimeMillis()
         if (checkedAt == 0L || now - checkedAt > CHECK_TTL_MS) {
-            render("Check is missing or older than ${CHECK_TTL_MS / 1000}s. Press Check first.")
+            render(tr("sbs.check_stale", CHECK_TTL_MS / 1000))
             return
         }
         when (s.instruction) {
             Instruction.ASK_USER, Instruction.NEVER_TAP, Instruction.WAIT_APPEAR, Instruction.WAIT_DISAPPEAR -> {
                 if (!lastPreOk && s.instruction != Instruction.ASK_USER && s.instruction != Instruction.NEVER_TAP) {
-                    render("Condition not met yet (${s.pre.joinToString { it.describe() }}). Check again later.")
+                    render(tr("sbs.cond_not_met", s.pre.joinToString { it.describe() }))
                     return
                 }
                 advance()
                 clearCheck()
-                render("Accepted ${s.instruction.label}.")
+                render(tr("sbs.accepted", s.instruction.uiLabel))
                 return
             }
             else -> Unit
@@ -298,17 +304,17 @@ class StepByStep(
         val d = lastDecision
         val keyframeOk = templates[s.id] == null || d?.verdict == Verdict.ACT
         if (!keyframeOk || !lastPreOk) {
-            render("Refusing to act: ${d?.reason ?: "preconditions not met"}. Fix the step or check again.")
+            render(tr("sbs.refusing", d?.reason ?: tr("sbs.pre_not_met")))
             return
         }
         val settings = BridgeSettings(activity)
         if (settings.paused) {
-            render("Automation is paused.")
+            render(tr("sbs.paused"))
             return
         }
         val pkg = svc.foregroundPackage()
         if (!settings.isPackageAllowed(pkg, activity.packageName)) {
-            render("'$pkg' is not on the allowlist. Add it in Allowlist & pause.")
+            render(tr("sbs.not_allowed", pkg))
             return
         }
         val a = SandboxLogic.liveAction(s, lastMatch) ?: return
@@ -322,7 +328,7 @@ class StepByStep(
                 if (!ok) {
                     running = false
                     panel.show()
-                    render("Action failed: $detail")
+                    render(tr("sbs.action_failed", detail))
                     return@perform
                 }
                 waitPost(s, dispatched)
@@ -339,7 +345,7 @@ class StepByStep(
             if (BridgeSettings(activity).paused) {
                 running = false
                 panel.show()
-                render("Automation was paused while waiting; stopped.")
+                render(tr("sbs.paused_wait"))
                 return
             }
             observer.observe(post.any { it is io.github.atuynee.musebridge.engine.WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
@@ -353,15 +359,15 @@ class StepByStep(
                         advance()
                         clearCheck()
                         panel.show()
-                        render("Done in ${took}ms (bound ${bound}ms).")
-                        onResult("step ${s.name} done in ${took}ms")
+                        render(tr("sbs.done_in", took, bound))
+                        onResult(tr("sbs.done_log", s.name, took))
                     }
                     WaitStatus.WAITING -> main.postDelayed({ poll() }, 120)
                     else -> {
                         running = false
                         panel.show()
-                        render("ESCALATE: postconditions not met within ${bound}ms. Stopped; check the screen.")
-                        onResult("step ${s.name}: escalated (post not met in ${bound}ms)")
+                        render(tr("sbs.escalate", bound))
+                        onResult(tr("sbs.escalate_log", s.name, bound))
                     }
                 }
             }

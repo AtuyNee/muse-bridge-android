@@ -51,6 +51,7 @@ a single tap.
   - Packages are data only: nothing in a package is ever executed. Format and compatibility: [docs/PACKAGES.md](docs/PACKAGES.md).
 - **Emergency stop** (dashboard and notification): pauses, cancels all pending actions, removes overlays, stops the bridge and turns the accessibility service off.
 - **Allow daemon screenshots** (dashboard, Safety panel, **off by default**): lets the agent request one downscaled screenshot at a time over the daemon channel. Details and limits are under *Daemon screenshots* below.
+- **Language / Bahasa** (top of the dashboard): **English** (default) or **Bahasa Indonesia**. The choice is saved on the phone (not in backups) and applies straight away: the dashboard rebuilds, any other open screen is rebuilt when you return to it, and overlays, the bridge notification and daemon approval prompts use it from then on. No restart needed. All UI text lives in one table (`engine/I18nStrings.kt`, about 620 keys per language); a unit test checks both languages have the same keys and placeholders.
 
 ### Daemon screenshots and keyframe waits
 
@@ -183,7 +184,13 @@ The app does not request SMS, contacts, location, camera or microphone.
 - Daemon keyframe waits need the storyboard id and step id, and Android 11+. Like auto runs, they match on a downscaled frame (360 px, scored at 192 px), so very small keyframes may score lower than in the sandbox.
 - Replay checks text conditions and the risky-step text rule only for steps taught after recorded texts were added. Older recordings, keyframe-marked and imported steps have no recorded texts: replay marks them NOT CHECKED and their text is checked only live. Recorded texts are capped (40 distinct texts × 80 characters per side), so text further down a long list, or past 80 characters, may be missing and fail a check that would pass live. Text in custom-drawn views (games, canvas) is not in accessibility and is never recorded. "After" texts are skipped when the step left the allowlisted app. Share packages always drop recorded texts; backups keep them.
 - Teach mode uses a fixed square region around the touch. Refine it afterwards with "Re-mark region".
-- The UI is English, with Indonesian only for system-visible strings (app name, accessibility description, notification).
+- Bahasa Indonesia covers every screen, dialog, toast and overlay, but these stay in English on purpose:
+  - **Engine diagnostics**: action and condition descriptions (`tap (0.500, 0.400)`, `text "Done" visible`), match summaries and verdicts (`ACT` / `CANDIDATE`, decision reasons), replay text-check lines, package verifier problems, blocking reasons and import-report lines, and error messages passed up from Android or the network.
+  - **The dashboard Log panel** and everything sent to the daemon (protocol replies, auto-run results). This keeps bug reports and agents on one language.
+  - **Stored data**: step names, version-history notes, package metadata. These keep the language they were created in. Taught step names are generated in the language active at teach time.
+  - **Technical words kept on purpose**: daemon, storyboard, keyframe, overlay, backup, allowlist, token, sandbox, replay, shadow, risk tier names (`navigation` / `normal` / `risky`) and graph edge kinds (`next` / `interrupt` / `on_error`). Shell commands on the ADB page are also unchanged.
+  - **System-language surfaces**: the accessibility service description in Android settings and the notification channel name follow the phone's system language (English or Indonesian resources), not the in-app setting.
+  - The Indonesian text has not been reviewed on a real device yet. Long strings may wrap differently.
 - The pairing token is encrypted at rest with an Android Keystore AES-GCM key. That protects the stored copy on this phone only. It does not secure the network (there is still no TLS, see above), and it does not protect against anything that can run code as the app on an unlocked phone. If the Keystore key is lost or invalidated, the dashboard shows *Pairing token: needs re-entry* and you type the token again. Plain-text tokens from older versions are encrypted on first read. If Keystore is unusable, the token is treated as unset; it is never stored in plain text. Not verified on a real device yet.
 
 ## License

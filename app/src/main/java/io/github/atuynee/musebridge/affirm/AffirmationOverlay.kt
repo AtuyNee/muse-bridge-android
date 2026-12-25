@@ -16,6 +16,7 @@ import android.widget.TextView
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
 import io.github.atuynee.musebridge.a11y.OverlayHost
 import io.github.atuynee.musebridge.engine.Msg
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
 
 /**
@@ -53,7 +54,7 @@ object AffirmationOverlay {
             setPadding(p, p, p, p)
         }
         root.addView(TextView(windowCtx).apply {
-            text = "▌Muse asks"
+            text = tr("ov.asks")
             setTextColor(Flat.INK)
             setBackgroundColor(Flat.PINK_SOFT)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -64,12 +65,12 @@ object AffirmationOverlay {
         val countdown = Flat.caption(windowCtx, "")
         root.addView(countdown)
         a.options.forEachIndexed { i, opt ->
-            val planText = opt.plan?.describe() ?: "no action"
+            val planText = opt.plan?.describe() ?: tr("ov.no_action")
             root.addView(Flat.button(windowCtx, "${opt.label}  ·  $planText", if (i == 0) Flat.Kind.PRIMARY else Flat.Kind.NORMAL) {
                 choose(a, i)
             })
         }
-        root.addView(Flat.button(windowCtx, "Ignore (no action)", Flat.Kind.QUIET) {
+        root.addView(Flat.button(windowCtx, tr("ov.ignore"), Flat.Kind.QUIET) {
             dismissWith(null, null, "dismissed", "user ignored; no action")
         })
 
@@ -93,7 +94,7 @@ object AffirmationOverlay {
         val tick = object : Runnable {
             override fun run() {
                 val left = (deadline - System.currentTimeMillis()) / 1000
-                countdown.text = "Auto-dismiss in ${left.coerceAtLeast(0)} s (no action)"
+                countdown.text = tr("ov.countdown", left.coerceAtLeast(0))
                 if (view === root) main.postDelayed(this, 500)
             }
         }

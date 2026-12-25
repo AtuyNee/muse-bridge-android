@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.widget.LinearLayout
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
 import io.github.atuynee.musebridge.ui.Flat
 import java.text.DateFormat
@@ -19,23 +20,18 @@ class PackagesActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val col = Flat.screen(this, "Packages", "declarative modes · MaaFramework pipeline importer")
+        val col = Flat.screen(this, tr("title.packages"), tr("pkgs.subtitle"))
 
-        val what = Flat.panel(col, "What this is")
-        what.addView(Flat.label(this,
-            "Installs declarative packages: a manifest plus MaaFramework-style pipeline JSON and template images. " +
-                "Recognition nodes (template match, OCR text via accessibility, direct hit) and actions (click, swipe, " +
-                "long press, Back/Home keys, input text, start app) are mapped onto storyboard steps; next / interrupt / " +
-                "on_error become graph edges. Anything else is kept as a clearly marked \"ask user\" step and listed in " +
-                "the import report. Packages never run code.", sizeSp = 13f))
-        what.addView(Flat.caption(this, "Format and compatibility: docs/PACKAGES.md in the source repository."))
+        val what = Flat.panel(col, tr("pkgs.what_panel"))
+        what.addView(Flat.label(this, tr("pkgs.what"), sizeSp = 13f))
+        what.addView(Flat.caption(this, tr("pkgs.docs")))
 
-        val add = Flat.panel(col, "Install")
-        val url = Flat.field(this, "repo or zip URL, e.g. https://github.com/example-org/demo-pkg")
-        val sha = Flat.field(this, "expected SHA-256 of the zip (optional, recommended)")
+        val add = Flat.panel(col, tr("pkgs.install_panel"))
+        val url = Flat.field(this, tr("pkgs.hint_url"))
+        val sha = Flat.field(this, tr("pkgs.hint_sha"))
         add.addView(url)
         add.addView(sha)
-        add.addView(Flat.button(this, "Install from URL", Flat.Kind.PRIMARY) {
+        add.addView(Flat.button(this, tr("pkgs.install_url"), Flat.Kind.PRIMARY) {
             val u = url.text.toString().trim()
             if (u.isEmpty()) return@button
             startActivity(Intent(this, PackageImportActivity::class.java)
@@ -43,18 +39,18 @@ class PackagesActivity : Activity() {
                 .putExtra(PackageImportActivity.EXTRA_SHA, sha.text.toString()))
         })
         add.addView(Flat.row(this,
-            Flat.button(this, "From zip file…") {
+            Flat.button(this, tr("pkgs.from_zip")) {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_FILE)
             },
-            Flat.button(this, "From folder…") {
+            Flat.button(this, tr("pkgs.from_folder")) {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_TREE)
             }
         ))
-        add.addView(Flat.caption(this, "GitHub repository URLs are fetched as their default-branch zip. Every install shows a preview with checksum status, requested capabilities and unsupported nodes first."))
+        add.addView(Flat.caption(this, tr("pkgs.install_caption")))
 
-        installed = Flat.panel(col, "Installed packages")
+        installed = Flat.panel(col, tr("pkgs.installed_panel"))
     }
 
     override fun onResume() {
@@ -65,22 +61,22 @@ class PackagesActivity : Activity() {
     private fun refresh() {
         installed.removeAllViews()
         val all = PackageRegistry(this).list().sortedByDescending { it.installedMs }
-        if (all.isEmpty()) installed.addView(Flat.caption(this, "Nothing installed yet. The repository ships a synthetic example in examples/packages/."))
+        if (all.isEmpty()) installed.addView(Flat.caption(this, tr("pkgs.empty")))
         val fmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         all.forEach { p ->
             installed.addView(Flat.label(this, "${p.name} v${p.version}", mono = true, bold = true))
-            installed.addView(Flat.caption(this, "${p.kind} · ${p.license.ifBlank { "no license declared" }} · ${p.author.ifBlank { "unknown author" }}\n" +
-                "source: ${p.source}\nchecksum: ${p.checksum.take(16)}… · installed ${fmt.format(Date(p.installedMs))}"))
+            installed.addView(Flat.caption(this, tr("pkgs.meta", p.kind, p.license.ifBlank { tr("pkgs.no_license") },
+                p.author.ifBlank { tr("pkgs.unknown_author") }, p.source, p.checksum.take(16), fmt.format(Date(p.installedMs)))))
             p.storyboards.forEach { id ->
-                installed.addView(Flat.button(this, "Open mode $id") {
+                installed.addView(Flat.button(this, tr("pkgs.open_mode", id)) {
                     startActivity(Intent(this, PreviewSandboxActivity::class.java).putExtra(PreviewSandboxActivity.EXTRA_ID, id))
                 })
             }
-            installed.addView(Flat.button(this, "Uninstall ${p.name}", Flat.Kind.DANGER) {
-                AlertDialog.Builder(this).setTitle("Uninstall ${p.name}?")
-                    .setMessage("Removes its ${p.storyboards.size} mode(s) and their edits from this phone.")
-                    .setPositiveButton("Uninstall") { _, _ -> PackageInstaller.uninstall(this, p); refresh() }
-                    .setNegativeButton("Keep", null).show()
+            installed.addView(Flat.button(this, tr("pkgs.uninstall_btn", p.name), Flat.Kind.DANGER) {
+                AlertDialog.Builder(this).setTitle(tr("pkgs.uninstall_title", p.name))
+                    .setMessage(tr("pkgs.uninstall_msg", p.storyboards.size))
+                    .setPositiveButton(tr("pkgs.uninstall")) { _, _ -> PackageInstaller.uninstall(this, p); refresh() }
+                    .setNegativeButton(tr("common.keep"), null).show()
             })
             installed.addView(Flat.divider(this))
         }

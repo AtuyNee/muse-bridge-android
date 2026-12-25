@@ -25,6 +25,8 @@ import io.github.atuynee.musebridge.engine.Step
 import io.github.atuynee.musebridge.engine.TextNode
 import io.github.atuynee.musebridge.engine.WaitCondition
 import io.github.atuynee.musebridge.engine.WaitStatus
+import io.github.atuynee.musebridge.engine.tr
+import io.github.atuynee.musebridge.engine.uiLabel
 import io.github.atuynee.musebridge.storyboard.BitmapUtil
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 
@@ -58,8 +60,8 @@ class TeachSession(
 
     fun start(): Boolean {
         if (!svc.overlays.add(catcher, catcherLp)) return false
-        panel.setTitle("TEACH ● REC")
-        refreshPanel("Do the steps in the app as usual. Each tap/swipe/hold is recorded, then passed through.")
+        panel.setTitle(tr("teach.rec_title"))
+        refreshPanel(tr("teach.rec_intro"))
         if (!panel.show()) {
             svc.overlays.remove(catcher)
             return false
@@ -80,9 +82,10 @@ class TeachSession(
     }
 
     private fun refreshPanel(msg: String) {
-        panel.setMessage("steps: $steps · ${if (capturing) "capturing" else "PAUSED (touches pass through)"}\n$msg")
+        panel.setMessage(tr("teach.panel_state", steps, if (capturing) tr("teach.capturing") else tr("teach.paused_pass"), msg))
+        val stopLabel = tr("teach.stop_teach")
         panel.setButtons(
-            (if (capturing) "Pause capture" else "Resume capture") to {
+            (if (capturing) tr("teach.pause_capture") else tr("teach.resume_capture")) to {
                 capturing = !capturing
                 setTouchable(capturing)
                 if (capturing) {
@@ -90,9 +93,10 @@ class TeachSession(
                     lastFrame = null
                     grabFrame { lastFrame = it }
                 }
-                refreshPanel(if (capturing) "Capturing again." else "Not recording; use the app normally.")
+                refreshPanel(if (capturing) tr("teach.capturing_again") else tr("teach.not_recording"))
             },
-            "Stop teach" to { stop() }
+            stopLabel to { stop() },
+            quiet = setOf(stopLabel)
         )
     }
 
@@ -140,8 +144,7 @@ class TeachSession(
         // Screen texts before the step, for offline text checks in replay (password fields are skipped).
         val beforeTexts = root?.let { TreeSerializer.textNodes(it, w, h) } ?: emptyList()
         val before = lastFrame
-        refreshPanel(if (record) "Recording ${instruction.label}… passing it to the app (wait for \"Saved\")."
-        else "'$pkg' is not on the allowlist: passing the touch on, NOT recording.")
+        refreshPanel(if (record) tr("teach.recording", instruction.uiLabel) else tr("teach.not_allowed", pkg))
 
         // Replay the same stroke to the app underneath while the catcher is untouchable.
         setTouchable(false)
@@ -162,7 +165,7 @@ class TeachSession(
                     if (active) setTouchable(capturing)
                     lastFrame = null
                     if (active && settings.isPackageAllowed(svc.foregroundPackage(), svc.packageName)) grabFrame { lastFrame = it }
-                    refreshPanel("Not recorded ('$pkg' is not on the allowlist). Add it in Allowlist & pause to record it.")
+                    refreshPanel(tr("teach.not_recorded", pkg))
                     busy = false
                 }, 700)
                 return@stroke
@@ -235,7 +238,8 @@ class TeachSession(
         steps++
         val step = Step(
             id = id,
-            name = "Taught ${instruction.label.lowercase()} #$steps" + (text?.let { " \"${it.take(24)}\"" } ?: ""),
+            // Generated in the UI language at teach time; it is the user's step name from then on.
+            name = tr("teach.step_name", instruction.uiLabel.lowercase(), steps) + (text?.let { " \"${it.take(24)}\"" } ?: ""),
             instruction = instruction,
             polygon = polygon,
             threshold = threshold,
@@ -252,7 +256,7 @@ class TeachSession(
         store.addStep(storyboardId, step, "teach: ${step.name}")
         if (settleMs != null) store.recordTiming(storyboardId, id, settleMs)
         BridgeHub.log("teach: ${step.name}${settleMs?.let { " (settled in ${it}ms)" } ?: ""}")
-        refreshPanel("Saved ${instruction.label}. Continue, or Stop teach.")
+        refreshPanel(tr("teach.saved", instruction.uiLabel))
     }
 
     @SuppressLint("ViewConstructor")

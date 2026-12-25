@@ -42,6 +42,17 @@ Vivo) have similar settings under different names.
 - [ ] The app opens to the **MUSE BRIDGE** dashboard without crashing.
 - [ ] On Android 13+, the notification permission prompt appears. Allow it (the running-bridge notification carries the STOP button).
 
+### Language toggle
+
+- [ ] A fresh install starts in English. The **Language / Bahasa** panel at the top of the dashboard has *English* selected.
+- [ ] Tap **Bahasa Indonesia**. The dashboard redraws in Indonesian straight away (for example *Daftar persiapan*, *Koneksi daemon*, *■ HENTI DARURAT*), with no app restart.
+- [ ] Open every button under **Fitur** once: *Penampil layout*, *Storyboard*, *Mode ajar*, *Sandbox pratinjau*, *Uji afirmasi*, *Chat dengan agen*, *Atur cadangan ADB*, *Allowlist & jeda*, *Backup / Pulihkan*, *Bagikan / Impor*, *Paket (Maa)*. Note any English text that is **not** on the kept list in README → *Not yet* (technical terms, engine diagnostics, log, stored names). Also note any button or label that is cut off or wraps badly.
+- [ ] *Uji afirmasi* → *Tampilkan afirmasi uji sekarang*: the overlay says *Muse bertanya*, shows *Abaikan (tanpa aksi)*, and the countdown is in Indonesian.
+- [ ] Force-stop the app and reopen it: it is still in Indonesian.
+- [ ] Later, with the bridge running (section 3): switching the language updates the notification text (*Muse Bridge berjalan*, *Daemon: terhubung*) within a second or two.
+- [ ] Expected, not a bug: the accessibility service description in Android settings follows the phone's system language, not this toggle.
+- [ ] Switch back to **English** for the rest of this checklist, because the steps below use the English labels.
+
 ## 2. Permissions and exemptions
 
 All of these are on the dashboard under **Setup checklist**.

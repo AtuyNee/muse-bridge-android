@@ -3,6 +3,8 @@
     <string name="app_name">Muse Bridge</string>
     <string name="a11y_label">Muse Bridge</string>
     <string name="a11y_description">Muse Bridge reads the on-screen layout (text, descriptions, positions; never password contents) of apps you put on its allowlist, and performs taps, swipes and Back/Home on your behalf when you or your connected agent ask. Use Pause or Emergency stop in the app at any time.</string>
+    <!-- System-language surfaces. The in-app UI (and the notification text) use the string table in
+         engine/I18nStrings.kt, which must keep the same wording as notif_title / notif_stop here and in values-in. -->
     <string name="notif_channel">Bridge connection</string>
     <string name="notif_title">Muse Bridge running</string>
     <string name="notif_stop">STOP</string>

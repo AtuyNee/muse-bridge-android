@@ -1,6 +1,7 @@
 package io.github.atuynee.musebridge.ui
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
+import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -21,6 +23,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.I18n
+import io.github.atuynee.musebridge.engine.Lang
+import java.util.WeakHashMap
 
 /**
  * Shared flat "Web 1.0 anime" look: pale sakura page, navy ink, layered flat borders (outer navy,
@@ -70,6 +76,7 @@ object Flat {
      */
     fun screen(activity: Activity, title: String, subtitle: String? = null): LinearLayout {
         val ctx = activity
+        trackLanguage(activity)
         val scroll = ScrollView(ctx).apply {
             setBackgroundColor(BG)
             isFillViewport = true
@@ -84,6 +91,39 @@ object Flat {
         applyInsets(scroll)
         activity.setContentView(scroll)
         return column
+    }
+
+    /** Language each live screen was built in; a screen resumed after a language change is recreated. */
+    private val builtIn = WeakHashMap<Activity, Lang>()
+    private var callbacksRegistered = false
+
+    /**
+     * Every screen calls [screen] from onCreate, so this is the single place that makes the
+     * language setting apply everywhere: it loads the persisted language (first screen after a
+     * process start) and, once per process, registers a lifecycle hook that recreates any screen
+     * built in another language when it comes back to the foreground. No app restart needed.
+     */
+    private fun trackLanguage(activity: Activity) {
+        // Title/subtitle were already translated with this value. If the first load below changes
+        // the language, the mismatch makes onActivityResumed rebuild the screen once.
+        val argsLang = I18n.lang
+        if (!callbacksRegistered) {
+            BridgeSettings(activity).applyLanguage()
+            callbacksRegistered = true
+            activity.application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(a: Activity) {
+                    val built = builtIn[a] ?: return
+                    if (built != I18n.lang) a.recreate()
+                }
+                override fun onActivityDestroyed(a: Activity) { builtIn.remove(a) }
+                override fun onActivityCreated(a: Activity, b: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityPaused(a: Activity) {}
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            })
+        }
+        builtIn[activity] = argsLang
     }
 
     fun applyInsets(v: View) {

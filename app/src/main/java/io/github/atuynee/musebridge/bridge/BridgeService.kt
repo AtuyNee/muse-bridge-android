@@ -10,6 +10,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import io.github.atuynee.musebridge.R
+import io.github.atuynee.musebridge.engine.I18n
+import io.github.atuynee.musebridge.engine.Lang
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.MainActivity
 
 /**
@@ -19,7 +22,8 @@ import io.github.atuynee.musebridge.ui.MainActivity
 class BridgeService : Service() {
     private var client: DaemonClient? = null
     private val listener: () -> Unit = { updateNotification() }
-    private var lastNotifiedState: BridgeHub.Conn? = null
+    /** Connection state + UI language last shown, so the notification re-renders on either change. */
+    private var lastNotifiedState: Pair<BridgeHub.Conn, Lang>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,8 +82,9 @@ class BridgeService : Service() {
     }
 
     private fun updateNotification() {
-        if (lastNotifiedState == BridgeHub.conn) return
-        lastNotifiedState = BridgeHub.conn
+        val shown = BridgeHub.conn to I18n.lang
+        if (lastNotifiedState == shown) return
+        lastNotifiedState = shown
         getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification())
     }
 
@@ -98,14 +103,18 @@ class BridgeService : Service() {
             this, 1, Intent(this, BridgeService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val paused = if (BridgeSettings(this).paused) " · PAUSED" else ""
+        val s = BridgeSettings(this)
+        s.applyLanguage() // the service may run before any screen loaded the setting
+        val paused = if (s.paused) tr("notif.paused") else ""
+        // Title/action follow the in-app language (same wording as values/ and values-in/ strings);
+        // the channel name lives in system settings and keeps following the system language.
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_bridge)
-            .setContentTitle(getString(R.string.notif_title))
-            .setContentText("Daemon: ${BridgeHub.conn.label}$paused")
+            .setContentTitle(tr("notif.title"))
+            .setContentText(tr("notif.text", BridgeHub.conn.uiLabel, paused))
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, getString(R.string.notif_stop), stop).build())
+            .addAction(Notification.Action.Builder(null, tr("notif.stop"), stop).build())
             .build()
     }
 

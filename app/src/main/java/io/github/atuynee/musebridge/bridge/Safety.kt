@@ -16,8 +16,8 @@ object Safety {
         if (!s.isConfigured) return when (s.tokenState()) {
             io.github.atuynee.musebridge.engine.TokenState.NEEDS_REENTRY,
             io.github.atuynee.musebridge.engine.TokenState.KEYSTORE_UNAVAILABLE ->
-                "The stored pairing token can't be read — enter it again and tap Save settings."
-            else -> "Enter daemon host, port and token first."
+                io.github.atuynee.musebridge.engine.tr("safety.token_unreadable")
+            else -> io.github.atuynee.musebridge.engine.tr("safety.need_config")
         }
         s.bridgeEnabled = true
         val i = Intent(ctx, BridgeService::class.java)

@@ -2,6 +2,8 @@ package io.github.atuynee.musebridge.bridge
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.atuynee.musebridge.engine.I18n
+import io.github.atuynee.musebridge.engine.Lang
 import io.github.atuynee.musebridge.engine.TokenMigration
 import io.github.atuynee.musebridge.engine.TokenState
 
@@ -80,6 +82,20 @@ class BridgeSettings(ctx: Context) {
     var deviceLabel: String
         get() = p.getString("device_label", "phone") ?: "phone"
         set(v) = p.edit().putString("device_label", v.trim().ifEmpty { "phone" }).apply()
+
+    /**
+     * UI language (dashboard toggle). Default English. A device preference, deliberately not part
+     * of backups. Setting it also switches [I18n.lang] for this process.
+     */
+    var language: Lang
+        get() = Lang.fromCode(p.getString("ui_language", Lang.EN.code))
+        set(v) {
+            p.edit().putString("ui_language", v.code).apply()
+            I18n.lang = v
+        }
+
+    /** Loads the persisted language into [I18n.lang] (activities, the services and overlays call this). */
+    fun applyLanguage(): Lang = language.also { I18n.lang = it }
 
     /** Global pause: no automated action runs and no layout is sent while true. */
     var paused: Boolean
@@ -172,6 +188,7 @@ class BridgeSettings(ctx: Context) {
         @Volatile private var lastNote: String? = null
 
         const val DEFAULT_PORT = 8765
-        val ADB_STATES = listOf("Not set up", "Paired", "Connected", "Daemon running")
+        /** ADB fallback states (index = stored adbStatus), in the current UI language. */
+        val ADB_STATES: List<String> get() = (0..3).map { io.github.atuynee.musebridge.engine.tr("adb.state$it") }
     }
 }

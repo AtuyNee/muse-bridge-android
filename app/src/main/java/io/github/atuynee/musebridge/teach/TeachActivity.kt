@@ -7,6 +7,7 @@ import android.widget.LinearLayout
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
 import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 import io.github.atuynee.musebridge.ui.Flat
@@ -20,30 +21,24 @@ class TeachActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = StoryboardStore(this)
-        val col = Flat.screen(this, "Teach mode", "show the phone what to do, once")
+        val col = Flat.screen(this, tr("title.teach"), tr("teach.subtitle"))
 
-        val how = Flat.panel(col, "How it works")
-        how.addView(Flat.label(this,
-            "1. Start teach mode, then open the app you want to teach.\n" +
-                "2. Tap, swipe or long-press as usual. A transparent layer records each input with its context " +
-                "(crop around your finger, nearest on-screen text, screen before/after) and immediately passes " +
-                "the same gesture to the app.\n" +
-                "3. Press \"Stop teach\" on the floating strip. The steps open in the Preview sandbox where you can " +
-                "replay, edit and correct them."))
-        if (!ScreenGrabber.supported) how.addView(Flat.status(this, null, ScreenGrabber.FALLBACK_MESSAGE))
-        how.addView(Flat.caption(this, "Teach mode records locally on this phone. Nothing is sent to the daemon unless you send it later."))
+        val how = Flat.panel(col, tr("teach.how_panel"))
+        how.addView(Flat.label(this, tr("teach.how")))
+        if (!ScreenGrabber.supported) how.addView(Flat.status(this, null, tr("shot.fallback")))
+        how.addView(Flat.caption(this, tr("teach.local")))
 
-        statusBody = Flat.panel(col, "Status")
+        statusBody = Flat.panel(col, tr("common.status"))
 
-        val start = Flat.panel(col, "Start a new taught storyboard")
-        val name = Flat.field(this, "Name, e.g. Open settings → Display")
+        val start = Flat.panel(col, tr("teach.start_panel"))
+        val name = Flat.field(this, tr("teach.hint_name"))
         start.addView(name)
-        start.addView(Flat.button(this, "Start teach mode", Flat.Kind.PRIMARY) {
-            val h = store.create(name.text.toString().ifBlank { "Taught flow" }, "teach")
+        start.addView(Flat.button(this, tr("teach.start"), Flat.Kind.PRIMARY) {
+            val h = store.create(name.text.toString().ifBlank { tr("teach.default_name") }, "teach")
             begin(h.graph.id)
         })
 
-        existingBody = Flat.panel(col, "…or add steps to an existing storyboard")
+        existingBody = Flat.panel(col, tr("teach.existing_panel"))
     }
 
     override fun onResume() {
@@ -54,28 +49,29 @@ class TeachActivity : Activity() {
     private fun refresh() {
         statusBody.removeAllViews()
         val svc = MuseAccessibilityService.instance
-        statusBody.addView(Flat.status(this, svc != null, if (svc != null) "Accessibility service on" else "Accessibility service off — enable it on the dashboard"))
-        statusBody.addView(Flat.status(this, !BridgeSettings(this).paused, if (BridgeSettings(this).paused) "Automation paused — resume to teach" else "Not paused"))
+        statusBody.addView(Flat.status(this, svc != null, if (svc != null) tr("teach.a11y_on") else tr("teach.a11y_off")))
+        val paused = BridgeSettings(this).paused
+        statusBody.addView(Flat.status(this, !paused, if (paused) tr("teach.paused") else tr("teach.not_paused")))
         if (svc?.teach != null) {
-            statusBody.addView(Flat.status(this, null, "Teach mode is running"))
-            statusBody.addView(Flat.button(this, "Stop teach mode", Flat.Kind.DANGER) { svc.teach?.stop(); refresh() })
+            statusBody.addView(Flat.status(this, null, tr("teach.running")))
+            statusBody.addView(Flat.button(this, tr("teach.stop"), Flat.Kind.DANGER) { svc.teach?.stop(); refresh() })
         }
         existingBody.removeAllViews()
         val all = store.list()
-        if (all.isEmpty()) existingBody.addView(Flat.caption(this, "No storyboards yet."))
+        if (all.isEmpty()) existingBody.addView(Flat.caption(this, tr("common.no_storyboards")))
         all.take(10).forEach { g ->
-            existingBody.addView(Flat.button(this, "Teach into: ${g.name} (${g.steps.size} steps)") { begin(g.id) })
+            existingBody.addView(Flat.button(this, tr("teach.into", g.name, g.steps.size)) { begin(g.id) })
         }
     }
 
     private fun begin(storyboardId: String) {
         val svc = MuseAccessibilityService.instance
         if (svc == null) {
-            Flat.toast(this, "Enable the Muse Bridge accessibility service first.")
+            Flat.toast(this, tr("common.enable_a11y_first"))
             return
         }
         if (BridgeSettings(this).paused) {
-            Flat.toast(this, "Automation is paused. Resume it on the dashboard first.")
+            Flat.toast(this, tr("teach.paused_toast"))
             return
         }
         svc.teach?.stop()
@@ -90,7 +86,7 @@ class TeachActivity : Activity() {
             }
         }
         if (!session.start()) {
-            Flat.toast(this, "Could not show the teach overlay.")
+            Flat.toast(this, tr("teach.overlay_failed"))
             return
         }
         svc.teach = session

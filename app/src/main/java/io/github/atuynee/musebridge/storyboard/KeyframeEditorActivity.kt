@@ -14,6 +14,8 @@ import io.github.atuynee.musebridge.engine.RiskTier
 import io.github.atuynee.musebridge.engine.SimilarityEngine
 import io.github.atuynee.musebridge.engine.Step
 import io.github.atuynee.musebridge.engine.TextNode
+import io.github.atuynee.musebridge.engine.tr
+import io.github.atuynee.musebridge.engine.uiLabel
 import io.github.atuynee.musebridge.ui.Flat
 
 /**
@@ -38,7 +40,7 @@ class KeyframeEditorActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = StoryboardStore(this)
         storyboardId = intent.getStringExtra(EXTRA_STORYBOARD) ?: run { finish(); return }
-        val history = store.load(storyboardId) ?: run { Flat.toast(this, "Storyboard not found"); finish(); return }
+        val history = store.load(storyboardId) ?: run { Flat.toast(this, tr("kf.not_found")); finish(); return }
         val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_CAPTURE
 
         if (mode == MODE_EDIT) {
@@ -54,8 +56,8 @@ class KeyframeEditorActivity : Activity() {
             texts = cap?.texts ?: emptyList()
         }
 
-        val col = Flat.screen(this, "Mark keyframe", "Storyboard: ${history.graph.name}")
-        val canvasPanel = Flat.panel(col, "1 · Draw the region with your finger")
+        val col = Flat.screen(this, tr("title.keyframe"), tr("kf.subtitle", history.graph.name))
+        val canvasPanel = Flat.panel(col, tr("kf.draw_panel"))
         mark = PolygonMarkView(this).apply {
             bitmap = frame
             editStep?.let { setPolygon(it.polygon) }
@@ -63,28 +65,28 @@ class KeyframeEditorActivity : Activity() {
         canvasPanel.addView(mark, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Flat.dp(this, 420)))
         val regionInfo = Flat.caption(this, "")
         canvasPanel.addView(regionInfo)
-        canvasPanel.addView(Flat.button(this, "Clear polygon", Flat.Kind.QUIET) { mark.clear() })
+        canvasPanel.addView(Flat.button(this, tr("kf.clear"), Flat.Kind.QUIET) { mark.clear() })
         if (frame == null) {
-            canvasPanel.addView(Flat.status(this, false, "No frame available. Capture again or import an image."))
+            canvasPanel.addView(Flat.status(this, false, tr("kf.no_frame")))
             if (editStep != null && editStep!!.frameFile == null) {
-                canvasPanel.addView(Flat.caption(this, "This step has no stored frame (taught on Android < 11). You can still edit instruction/threshold."))
+                canvasPanel.addView(Flat.caption(this, tr("kf.no_stored_frame")))
             }
         }
 
-        val form = Flat.panel(col, "2 · What should happen")
-        val name = Flat.field(this, "Step name", editStep?.name ?: "Step ${history.graph.steps.size + 1}")
+        val form = Flat.panel(col, tr("kf.what_panel"))
+        val name = Flat.field(this, tr("kf.hint_step_name"), editStep?.name ?: tr("kf.default_step_name", history.graph.steps.size + 1))
         form.addView(name)
-        form.addView(Flat.caption(this, "Instruction"))
+        form.addView(Flat.caption(this, tr("kf.instruction")))
         val markable = Instruction.MARKABLE + if (instruction in Instruction.MARKABLE) emptyList() else listOf(instruction)
-        form.addView(Flat.choice(this, markable.map { it.label }, markable.indexOf(instruction), 2) { instruction = markable[it] })
+        form.addView(Flat.choice(this, markable.map { it.uiLabel }, markable.indexOf(instruction), 2) { instruction = markable[it] })
 
-        form.addView(Flat.caption(this, "Risk tier (navigation ≥0.65, normal ≥0.75, risky ≥0.90 + matching text)"))
+        form.addView(Flat.caption(this, tr("kf.risk_caption")))
         val thrLabel = Flat.label(this, "", mono = true)
         val seek = SeekBar(this).apply { max = 59 }
         fun syncThreshold() {
             threshold = maxOf(threshold, risk.threshold)
             seek.progress = (Math.round(threshold * 100) - 40).toInt().coerceIn(0, 59)
-            thrLabel.text = "Confidence threshold: %.2f (floor %.2f)".format(threshold, SimilarityEngine.CANDIDATE_FLOOR)
+            thrLabel.text = tr("kf.threshold", "%.2f".format(threshold), "%.2f".format(SimilarityEngine.CANDIDATE_FLOOR))
         }
         form.addView(Flat.choice(this, RiskTier.entries.map { it.wire }, RiskTier.entries.indexOf(risk), 3) {
             risk = RiskTier.entries[it]
@@ -96,7 +98,9 @@ class KeyframeEditorActivity : Activity() {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
                 threshold = (40 + progress) / 100.0
-                thrLabel.text = "Confidence threshold: %.2f%s".format(threshold, if (threshold < risk.threshold) " (tier ${risk.wire} enforces %.2f)".format(risk.threshold) else "")
+                val value = "%.2f".format(threshold)
+                thrLabel.text = if (threshold < risk.threshold) tr("kf.threshold_enforced", value, risk.wire, "%.2f".format(risk.threshold))
+                else tr("kf.threshold_plain", value)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -104,17 +108,17 @@ class KeyframeEditorActivity : Activity() {
         form.addView(seek)
         syncThreshold()
 
-        val expected = Flat.field(this, "Expected text near the region (optional)", editStep?.text ?: "")
+        val expected = Flat.field(this, tr("kf.hint_expected"), editStep?.text ?: "")
         form.addView(expected)
 
         fun refreshRegion() {
             val p = mark.polygon
             if (p.size < 3) {
-                regionInfo.text = "Draw a closed shape around the element (at least 3 points)."
+                regionInfo.text = tr("kf.draw_hint")
                 return
             }
             val b = Polygon.bounds(p)
-            regionInfo.text = "Region ${b.describe()} · ${p.size} pts · area %.3f".format(Polygon.area(p))
+            regionInfo.text = tr("kf.region_info", b.describe(), p.size, "%.3f".format(Polygon.area(p)))
             if (expected.text.isBlank() && texts.isNotEmpty()) {
                 texts.firstOrNull { b.contains(it.bounds.centerX, it.bounds.centerY) }?.let { expected.setText(it.text) }
             }
@@ -122,18 +126,18 @@ class KeyframeEditorActivity : Activity() {
         mark.onChanged = { refreshRegion() }
         refreshRegion()
 
-        val actions = Flat.panel(col, "3 · Save")
-        actions.addView(Flat.button(this, if (editStep == null) "Save keyframe step" else "Save changes", Flat.Kind.PRIMARY) {
+        val actions = Flat.panel(col, tr("kf.save_panel"))
+        actions.addView(Flat.button(this, if (editStep == null) tr("kf.save_new") else tr("kf.save_changes"), Flat.Kind.PRIMARY) {
             save(name.text.toString(), expected.text.toString())
         })
-        actions.addView(Flat.button(this, "Cancel", Flat.Kind.QUIET) { finish() })
+        actions.addView(Flat.button(this, tr("common.cancel"), Flat.Kind.QUIET) { finish() })
     }
 
     private fun save(name: String, expectedText: String) {
         val poly = mark.polygon
         val f = frame
         if (f != null && poly.size < 3) {
-            Flat.toast(this, "Draw the region first.")
+            Flat.toast(this, tr("kf.draw_first"))
             return
         }
         val text = expectedText.trim().ifEmpty { null }
@@ -141,7 +145,7 @@ class KeyframeEditorActivity : Activity() {
         val id = existing?.id ?: StoryboardStore.newStepId()
         val polygon: List<NPoint> = if (poly.size >= 3) poly else existing?.polygon ?: emptyList()
         if (polygon.size < 3) {
-            Flat.toast(this, "This step needs a region.")
+            Flat.toast(this, tr("kf.needs_region"))
             return
         }
         val crop = if (f != null) store.saveBitmap(storyboardId, "${id}_crop.png", BitmapUtil.maskedCrop(f, polygon), png = true) else existing?.cropFile
@@ -151,7 +155,7 @@ class KeyframeEditorActivity : Activity() {
         val (pre, post) = Step.defaultConditions(id, instruction, threshold, text)
         val step = Step(
             id = id,
-            name = name.ifBlank { "Step" },
+            name = name.ifBlank { tr("kf.step_fallback") },
             instruction = instruction,
             polygon = polygon,
             threshold = threshold,
@@ -169,11 +173,11 @@ class KeyframeEditorActivity : Activity() {
         val h = if (existing == null) store.addStep(storyboardId, step, "added keyframe '${step.name}'")
         else store.replaceStep(storyboardId, step, "re-marked '${step.name}'")
         if (h == null) {
-            Flat.toast(this, "Save failed.")
+            Flat.toast(this, tr("kf.save_failed"))
             return
         }
         BridgeHub.log("storyboard ${h.graph.name}: saved step ${step.name} (v${h.current.version})")
-        Flat.toast(this, "Saved (version ${h.current.version}).")
+        Flat.toast(this, tr("kf.saved_version", h.current.version))
         finish()
     }
 

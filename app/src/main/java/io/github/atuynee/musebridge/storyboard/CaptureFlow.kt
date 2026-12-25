@@ -10,6 +10,7 @@ import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.a11y.TreeSerializer
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.engine.TextNode
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
 import java.io.File
 import java.io.FileOutputStream
@@ -28,7 +29,7 @@ object CaptureFlow {
 
     fun requireService(activity: Activity): MuseAccessibilityService? {
         val svc = MuseAccessibilityService.instance
-        if (svc == null) Flat.toast(activity, "Enable the Muse Bridge accessibility service first (dashboard → setup).")
+        if (svc == null) Flat.toast(activity, tr("capture.need_a11y"))
         return svc
     }
 
@@ -42,12 +43,14 @@ object CaptureFlow {
         val p = FloatingPanel(svc)
         p.setTitle(title)
         p.setMessage(message)
+        val cancel = tr("common.cancel")
         p.setButtons(
             captureLabel to { p.hiddenWhile { done -> onCapture(svc, p, done) } },
-            "Cancel" to { p.hide(); panel = null }
+            cancel to { p.hide(); panel = null },
+            quiet = setOf(cancel)
         )
         if (!p.show()) {
-            Flat.toast(activity, "Could not show the floating panel.")
+            Flat.toast(activity, tr("capture.panel_failed"))
             return
         }
         panel = p
@@ -62,14 +65,14 @@ object CaptureFlow {
     /** Keyframe capture: screenshot + accessibility texts, then open the polygon editor. */
     fun startKeyframeCapture(activity: Activity, storyboardId: String) {
         if (!ScreenGrabber.supported) {
-            Flat.toast(activity, ScreenGrabber.FALLBACK_MESSAGE + " Use \"Import screenshot image\" instead.")
+            Flat.toast(activity, tr("capture.use_import", tr("shot.fallback")))
             return
         }
-        floating(activity, "Storyboard capture", "Open the screen to mark, then press CAPTURE.", "CAPTURE KEYFRAME") { svc, p, done ->
+        floating(activity, tr("capture.sb_title"), tr("capture.sb_msg"), tr("capture.sb_btn")) { svc, p, done ->
             ScreenGrabber.capture(svc) { bmp, err ->
                 done()
                 if (bmp == null) {
-                    p.setMessage("Failed: $err — try again.")
+                    p.setMessage(tr("capture.failed", err))
                     return@capture
                 }
                 val cap = saveCapture(svc, bmp)

@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.widget.LinearLayout
 import io.github.atuynee.musebridge.a11y.ScreenGrabber
 import io.github.atuynee.musebridge.engine.StoryboardGraph
+import io.github.atuynee.musebridge.engine.tr
+import io.github.atuynee.musebridge.engine.uiLabel
 import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
 import io.github.atuynee.musebridge.ui.Flat
 import java.text.DateFormat
@@ -23,23 +25,21 @@ class StoryboardListActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = StoryboardStore(this)
         pendingImportFor = savedInstanceState?.getString("import_for")
-        val col = Flat.screen(this, "Storyboards", "keyframes for canvas / game / video screens")
+        val col = Flat.screen(this, tr("title.storyboards"), tr("sb.subtitle"))
 
-        val create = Flat.panel(col, "New storyboard")
-        val name = Flat.field(this, "Name, e.g. Daily check-in flow")
+        val create = Flat.panel(col, tr("sb.new_panel"))
+        val name = Flat.field(this, tr("sb.hint_name"))
         create.addView(name)
-        create.addView(Flat.button(this, "Create storyboard", Flat.Kind.PRIMARY) {
+        create.addView(Flat.button(this, tr("sb.create"), Flat.Kind.PRIMARY) {
             val h = store.create(name.text.toString(), "keyframe")
             name.setText("")
-            Flat.toast(this, "Created ${h.graph.name}. Add keyframes below.")
+            Flat.toast(this, tr("sb.created", h.graph.name))
             refresh()
         })
         create.addView(Flat.caption(this,
-            "Capture uses a floating CAPTURE button over the target app (Android 11+). " +
-                "\"Import screenshot image\" works on any version." +
-                if (!ScreenGrabber.supported) "\n" + ScreenGrabber.FALLBACK_MESSAGE else ""))
+            tr("sb.capture_caption") + if (!ScreenGrabber.supported) "\n" + tr("shot.fallback") else ""))
 
-        listBody = Flat.panel(col, "Saved storyboards")
+        listBody = Flat.panel(col, tr("sb.saved_panel"))
     }
 
     override fun onResume() {
@@ -56,7 +56,7 @@ class StoryboardListActivity : Activity() {
         listBody.removeAllViews()
         val all = store.list()
         if (all.isEmpty()) {
-            listBody.addView(Flat.caption(this, "No storyboards yet."))
+            listBody.addView(Flat.caption(this, tr("common.no_storyboards")))
             return
         }
         for (g in all) listBody.addView(card(g))
@@ -70,27 +70,27 @@ class StoryboardListActivity : Activity() {
             setPadding(p, p, p, p)
             layoutParams = Flat.blockParams(this@StoryboardListActivity, 8)
         }
-        c.addView(Flat.label(this, "${g.name}", mono = true, bold = true))
-        c.addView(Flat.caption(this, "id ${g.id} · ${g.source} · ${g.steps.size} steps · updated " +
-            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(g.updatedAtMs))))
+        c.addView(Flat.label(this, g.name, mono = true, bold = true))
+        c.addView(Flat.caption(this, tr("sb.card_info", g.id, g.source, g.steps.size,
+            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(g.updatedAtMs)))))
         g.steps.take(6).forEachIndexed { i, s ->
-            c.addView(Flat.label(this, "  ${i + 1}. ${s.name} — ${s.instruction.label} · ${s.region.describe()}", mono = true, sizeSp = 12f))
+            c.addView(Flat.label(this, "  ${i + 1}. ${s.name} — ${s.instruction.uiLabel} · ${s.region.describe()}", mono = true, sizeSp = 12f))
         }
-        if (g.steps.size > 6) c.addView(Flat.caption(this, "  … ${g.steps.size - 6} more"))
+        if (g.steps.size > 6) c.addView(Flat.caption(this, "  " + tr("common.more", g.steps.size - 6)))
         c.addView(Flat.row(this,
-            Flat.button(this, "Capture keyframe") { CaptureFlow.startKeyframeCapture(this, g.id) },
-            Flat.button(this, "Import image") { importImage(g.id) }
+            Flat.button(this, tr("sb.capture_kf")) { CaptureFlow.startKeyframeCapture(this, g.id) },
+            Flat.button(this, tr("sb.import_image")) { importImage(g.id) }
         ))
         c.addView(Flat.row(this,
-            Flat.button(this, "Open in sandbox", Flat.Kind.PRIMARY) {
+            Flat.button(this, tr("sb.open_sandbox"), Flat.Kind.PRIMARY) {
                 startActivity(Intent(this, PreviewSandboxActivity::class.java).putExtra(PreviewSandboxActivity.EXTRA_ID, g.id))
             },
-            Flat.button(this, "Delete", Flat.Kind.DANGER) {
+            Flat.button(this, tr("common.delete"), Flat.Kind.DANGER) {
                 AlertDialog.Builder(this)
-                    .setTitle("Delete ${g.name}?")
-                    .setMessage("All steps, crops and history of this storyboard are removed from this phone.")
-                    .setPositiveButton("Delete") { _, _ -> store.delete(g.id); refresh() }
-                    .setNegativeButton("Keep", null)
+                    .setTitle(tr("sb.delete_title", g.name))
+                    .setMessage(tr("sb.delete_msg"))
+                    .setPositiveButton(tr("common.delete")) { _, _ -> store.delete(g.id); refresh() }
+                    .setNegativeButton(tr("common.keep"), null)
                     .show()
             }
         ))
@@ -117,7 +117,7 @@ class StoryboardListActivity : Activity() {
             null
         }
         if (bmp == null) {
-            Flat.toast(this, "Could not read that image.")
+            Flat.toast(this, tr("sb.bad_image"))
             return
         }
         CaptureFlow.saveImported(this, BitmapUtil.scaledForDisplay(bmp, 1440))

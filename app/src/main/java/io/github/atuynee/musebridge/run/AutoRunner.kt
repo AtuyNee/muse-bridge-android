@@ -23,6 +23,9 @@ import io.github.atuynee.musebridge.engine.WaitCondition
 import io.github.atuynee.musebridge.engine.WaitStatus
 import io.github.atuynee.musebridge.engine.Watchdog
 import io.github.atuynee.musebridge.engine.WatchdogStatus
+import io.github.atuynee.musebridge.engine.I18n
+import io.github.atuynee.musebridge.engine.Lang
+import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.sandbox.SandboxLogic
 import io.github.atuynee.musebridge.storyboard.StoryboardStore
 
@@ -42,7 +45,8 @@ class AutoRunner(
     private val graphId: String,
     private val maxSteps: Int,
     private val onProgress: (String) -> Unit,
-    private val onDone: (status: String, steps: Int, detail: String) -> Unit
+    /** [detail] is English (log, daemon RunResult); [uiDetail] is the same text in the UI language. */
+    private val onDone: (status: String, steps: Int, detail: String, uiDetail: String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val store = StoryboardStore(svc)
@@ -65,21 +69,22 @@ class AutoRunner(
 
     fun start(): Boolean {
         if (graph.steps.isEmpty()) {
-            onDone("failed", 0, "mode has no steps")
+            onDone("failed", 0, I18n.t(Lang.EN, "auto.no_steps"), tr("auto.no_steps"))
             return false
         }
         if (settings.paused) {
-            onDone("paused", 0, "automation is paused")
+            onDone("paused", 0, I18n.t(Lang.EN, "auto.is_paused"), tr("auto.is_paused"))
             return false
         }
-        current?.stop("replaced by a new run")
+        current?.stopWith("auto.replaced")
         current = this
-        panel.setTitle("AUTO RUN · ${graph.name}")
-        panel.setButtons("Stop run" to { stop("stopped by user") })
+        panel.setTitle(tr("auto.title", graph.name))
+        val stopLabel = tr("auto.stop_run")
+        panel.setButtons(stopLabel to { stopWith("auto.stopped_by_user") }, quiet = setOf(stopLabel))
         panel.show()
         candidates = listOf(graph.steps[0].id)
         since = System.currentTimeMillis()
-        status("started; looking for ${names(candidates)}")
+        status(tr("auto.started", names(candidates)))
         main.post { loop() }
         return true
     }
@@ -89,17 +94,22 @@ class AutoRunner(
         finish("stopped", reason)
     }
 
+    private fun stopWith(key: String) {
+        if (stopped) return
+        finishWith("stopped", key)
+    }
+
     private fun names(ids: List<String>) = ids.mapNotNull { graph.step(it)?.name }.joinToString(" | ").take(120)
 
     private fun status(msg: String) {
-        panel.setMessage("steps run: $executed/$maxSteps\n$msg")
+        panel.setMessage(tr("auto.steps_run", executed, maxSteps, msg))
         onProgress(msg)
     }
 
     private fun loop() {
         if (stopped) return
-        if (settings.paused) return finish("paused", "automation was paused")
-        if (executed >= maxSteps) return finish("max_steps", "stopped after $maxSteps steps")
+        if (settings.paused) return finishWith("paused", "auto.was_paused")
+        if (executed >= maxSteps) return finishWith("max_steps", "auto.max_steps", maxSteps)
         val steps = candidates.mapNotNull { graph.step(it) }
         val tpl = steps.mapNotNull { s -> templates[s.id]?.let { s.id to it } }.toMap()
         val needFrame = tpl.isNotEmpty() || steps.any { s -> WaitCondition.needsFrame(s.pre) }
@@ -138,7 +148,7 @@ class AutoRunner(
         val bound = maxOf(3000L, candidates.maxOfOrNull { graph.waitBounds().boundFor(it) } ?: 5000L)
         val waited = System.currentTimeMillis() - since
         if (waited < bound) {
-            status("waiting for ${names(candidates)} (${waited / 1000}s/${bound / 1000}s)")
+            status(tr("auto.waiting", names(candidates), waited / 1000, bound / 1000))
             main.postDelayed({ loop() }, 300)
             return
         }
@@ -151,17 +161,17 @@ class AutoRunner(
             if (ints.isNotEmpty()) {
                 triedInterrupt = true
                 returnStack.addLast(candidates)
-                switchTo(ints, p, "trying interrupt nodes")
+                switchTo(ints, p, tr("auto.trying_interrupt"))
                 return
             }
         }
         val errs = p?.let { graph.successors(it, GraphLink.KIND_ERROR) } ?: emptyList()
         if (errs.isNotEmpty()) {
-            switchTo(errs, p, "nothing recognized; following on_error")
+            switchTo(errs, p, tr("auto.following_error"))
             triedInterrupt = true
             return
         }
-        finish("escalated", "nothing recognized within ${bound}ms (looking for ${names(candidates)}); not acting")
+        finishWith("escalated", "auto.nothing", bound, names(candidates))
     }
 
     private fun switchTo(ids: List<String>, from: String?, why: String) {
@@ -176,22 +186,22 @@ class AutoRunner(
     private fun execute(s: Step, m: MatchResult?) {
         when (s.instruction) {
             Instruction.ASK_USER -> {
-                val q = "Mode \"${graph.name}\" needs you at \"${s.name}\"." + (s.note?.let { "\n$it" } ?: "")
-                status("asking the user: ${s.name}")
-                val shown = AffirmationOverlay.showLocal(svc, q, listOf("Done — continue", "Stop run"), 120_000) { choice, _ ->
-                    if (choice == 0) afterStep(s) else finish("stopped", "user stopped at ${s.name}")
+                val q = tr("auto.ask_q", graph.name, s.name) + (s.note?.let { "\n$it" } ?: "")
+                status(tr("auto.asking", s.name))
+                val shown = AffirmationOverlay.showLocal(svc, q, listOf(tr("auto.done_continue"), tr("auto.stop_run")), 120_000) { choice, _ ->
+                    if (choice == 0) afterStep(s) else finishWith("stopped", "auto.user_stopped", s.name)
                 }
-                if (!shown) finish("failed", "cannot show the question overlay")
+                if (!shown) finishWith("failed", "auto.no_overlay")
                 return
             }
             else -> Unit
         }
         val action = SandboxLogic.liveAction(s, m)
         if (action == null) return afterStep(s)
-        if (settings.paused) return finish("paused", "automation was paused")
+        if (settings.paused) return finishWith("paused", "auto.was_paused")
         if (action !is io.github.atuynee.musebridge.engine.Action.LaunchApp) {
             val pkg = svc.foregroundPackage()
-            if (!settings.isPackageAllowed(pkg, svc.packageName)) return finish("blocked", "'$pkg' is not on the allowlist")
+            if (!settings.isPackageAllowed(pkg, svc.packageName)) return finishWith("blocked", "auto.not_allowed", pkg)
         }
         status("${s.name}: ${action.describe()}")
         panel.hide()
@@ -220,7 +230,7 @@ class AutoRunner(
                         afterStep(s)
                     }
                     WaitStatus.WAITING -> main.postDelayed({ poll() }, 120)
-                    else -> finish("escalated", "${s.name}: screen did not settle within ${bound}ms")
+                    else -> finishWith("escalated", "auto.not_settled", s.name, bound)
                 }
             }
         }
@@ -232,23 +242,27 @@ class AutoRunner(
         executed++
         BridgeHub.send(io.github.atuynee.musebridge.engine.Msg.Event("mode_progress",
             mapOf("storyboard" to graphId, "step" to s.id, "name" to s.name, "executed" to executed)))
-        if (s.note?.startsWith("StopTask") == true) return finish("done", "reached StopTask at ${s.name}")
+        if (s.note?.startsWith("StopTask") == true) return finishWith("done", "auto.stop_task", s.name)
         val next = graph.successors(s.id)
         triedInterrupt = false
         when {
-            next.isNotEmpty() -> switchTo(next, s.id, "after ${s.name}")
-            returnStack.isNotEmpty() -> switchTo(returnStack.removeLast(), parent, "interrupt handled; back to")
-            else -> finish("done", "finished at ${s.name}")
+            next.isNotEmpty() -> switchTo(next, s.id, tr("auto.after", s.name))
+            returnStack.isNotEmpty() -> switchTo(returnStack.removeLast(), parent, tr("auto.back_to"))
+            else -> finishWith("done", "auto.finished", s.name)
         }
     }
 
-    private fun finish(statusText: String, detail: String) {
+    /** Ends the run with a string-table message: English for log + daemon, UI language for the screen. */
+    private fun finishWith(statusText: String, key: String, vararg args: Any?) =
+        finish(statusText, I18n.t(Lang.EN, key, *args), tr(key, *args))
+
+    private fun finish(statusText: String, detail: String, uiDetail: String = detail) {
         if (stopped) return
         stopped = true
         panel.hide()
         if (current === this) current = null
         BridgeHub.log("auto run ${graph.name}: $statusText — $detail")
-        onDone(statusText, executed, detail)
+        onDone(statusText, executed, detail, uiDetail)
     }
 
     companion object {
