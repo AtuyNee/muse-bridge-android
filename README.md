@@ -1,0 +1,178 @@
+# Muse Bridge (Android)
+
+[Bahasa Indonesia](README.id.md)
+
+Muse Bridge is a native Android companion app that bridges an AI agent ("Muse") running on
+another machine to your phone. Phone-control sessions get faster and cheaper because the
+phone sends compact structured data instead of screenshots, and you can confirm actions with
+a single tap.
+
+> **Status: MVP.** The code compiles and the engine + daemon tests pass, but it has **not been
+> verified on a real device yet**. Expect rough edges. See "Not yet" below.
+
+*Screenshots: placeholder. They will be added once the app has been run on a device.*
+
+## Channels
+
+| Channel | What it does |
+|---|---|
+| **Native layout** | An AccessibilityService turns the on-screen view tree into compact JSON (text, content description, normalized bounds, clickable/editable/scrollable, class name). Password field contents are **never** read. |
+| **Storyboard vision** | For canvas, game, cloud-stream or video screens with an empty layout tree. You mark keyframes with a freeform polygon (stored as crop + mask + normalized coordinates, plus an instruction and a confidence threshold), and they are matched against live frames. |
+| **ADB fallback** | A guide for Wireless debugging. An external ADB daemon on the agent machine stays the recovery path. The app itself never runs ADB. |
+
+## Features (each one has a labelled button on the dashboard)
+
+- **Layout viewer**: capture the layout tree of any app (via a floating button) and see exactly what the daemon would receive. You can copy it, or send it to the daemon by hand.
+- **Storyboards**: capture a screen (Android 11+) or import a screenshot image, draw a freeform polygon, then choose an instruction (*tap center / wait until appears / wait until gone / never tap / press Back / ask user*), a risk tier, a threshold and the expected text. You can list and delete storyboards.
+- **Teach mode**: a transparent overlay records your tap, swipe or hold together with its context (a crop around your finger, the nearest accessibility text, the screen before and after), then passes the same gesture to the app underneath. The steps chain into a storyboard graph with pre/post conditions, and the time each screen takes to settle is recorded so wait bounds can be learned.
+- **Preview sandbox**:
+  - a step list showing each step's keyframe and region, captured data, planned action, conditions and score
+  - **replay** over the recording
+  - **shadow mode**: draws where it would tap and taps nothing
+  - **step-by-step** mode: Check, then Approve, for each step
+  - manual edits: name, instruction, risk, threshold, text, order, delete, re-mark region
+  - **corrections via chat** with the agent, applied as graph patches with **version history and undo**
+  - **Run mode (auto)**: runs a whole mode unattended, MaaFramework-style (recognise → act → `next` / `interrupt` / `on_error`). It needs a confirmation first and can be stopped from a floating AUTO RUN panel
+  - imported steps marked **UNSUPPORTED** in red, the edges of each step and an *Import report* button
+- **Affirmation test**: try the fast-affirmation overlay locally with synthetic options.
+- **Chat with agent**: plain chat over the daemon channel.
+- **ADB fallback setup**: Wireless debugging steps, recovery commands, and manual status notes.
+- **Allowlist & pause**: choose which apps may be read or automated, plus a global pause.
+- **Backup / Restore**: export all app data (settings, allowlist, storyboards with templates and frames, teach-mode graphs, version history, installed-package list) to one checksummed zip through the system file picker.
+  - Restore validates the format and every checksum, shows a preview, and only then asks **Merge** or **Replace**.
+  - The pairing token is excluded unless you tick *Include pairing token*; it is then encrypted with your passphrase (PBKDF2 + AES-256-GCM).
+- **Share / Import**: export one storyboard as a `.musebridge` package (manifest with name/author/version/license/checksum, the graph and its templates) and share it via the Android share sheet or save it to a file.
+  - The export preview lists every text and image; *Strip captured texts* removes on-screen text.
+  - Share packages never contain tokens, host settings or recorded full frames.
+  - Import from a file or URL shows a preview and needs your approval.
+- **Packages (Maa)**: install declarative packages, including **MaaFramework-style pipelines** (pipeline JSON + template images), from a repository or release zip URL (optional expected SHA-256), a local zip or a folder.
+  - The install preview shows the checksum status, requested capabilities, target apps (not allowlisted unless you opt in), modes and the import report.
+  - Installed packages can be opened in the sandbox or uninstalled.
+  - Packages are data only: nothing in a package is ever executed. Format and compatibility: [docs/PACKAGES.md](docs/PACKAGES.md).
+- **Emergency stop** (dashboard and notification): pauses, cancels all pending actions, removes overlays, stops the bridge and turns the accessibility service off.
+
+### Fast affirmation
+
+The daemon sends a question with options. Each option carries a **precomputed action plan**.
+When you tap an option, the phone runs that plan locally straight away, without waiting for the
+agent to think again, and then reports the result. If you ignore it or it times out, nothing
+happens.
+
+### Condition-based timing
+
+Nothing is replayed on a clock. Each step waits for something it can observe: a keyframe, a
+text, the loading indicator disappearing, or the frame becoming stable. Wait bounds are learned
+from observed transition times (p90 × 1.5 + 300 ms, clamped to 0.8–30 s). Actions carry an
+expiry, and a watchdog stops and escalates when the screen is unknown. **Lag never causes an
+early tap**; it only makes the phone wait longer.
+
+### Similarity engine
+
+Each match is a weighted score: masked visual template 0.55, text 0.20, colour 0.15,
+position 0.10. Anything scoring at least **0.40** stays a candidate, so small visual changes
+don't throw a match away. Whether an action may run depends on the risk tier: navigation needs
+0.65, normal 0.75, and risky needs **0.90 plus matching text**. The engine is pure Kotlin, has no
+Android imports, and is unit tested on the JVM.
+
+## Build
+
+Requirements: **JDK 17** and the **Android SDK** with platform 36 (set `ANDROID_HOME` or
+`local.properties` → `sdk.dir`).
+
+```sh
+./gradlew :app:assembleDebug          # APK in app/build/outputs/apk/debug/
+./gradlew :app:testDebugUnitTest      # JVM unit tests for the engine
+python3 -m unittest -v server/test_bridge_daemon.py
+```
+
+Specs: Kotlin, minSdk 26, compile/target SDK 36, package `io.github.atuynee.musebridge`. The only
+dependencies are AndroidX core-ktx (app) and JUnit (tests). There is no Compose, OkHttp, Room or
+OpenCV; the UI is built from programmatic Views with one shared flat "Web 1.0 anime" style.
+
+## Daemon
+
+`server/bridge_daemon.py` needs only the Python 3 standard library.
+
+```sh
+python3 server/bridge_daemon.py gen-token                     # prints a random token
+python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token change-me
+```
+
+On the phone, enter the host, port and token on the dashboard, then press **Start bridge**.
+Ways to reach the daemon:
+
+- **USB / Wireless debugging:** run `adb reverse tcp:8765 tcp:8765` and use host `127.0.0.1` on the phone.
+- **Trusted LAN:** `--host 0.0.0.0` and the PC's LAN address, e.g. `192.0.2.10` (example address).
+- **Anywhere else:** an SSH tunnel or a VPN. The channel is authenticated but **not encrypted**.
+
+Console commands (`help` lists them all):
+
+```
+state                                   # request and print the layout tree
+tap 0.5 0.5 | swipe 0.5 0.8 0.5 0.2 | hold 0.5 0.5 900 | back | home
+text hello | taptext Settings
+plan "taptext:Settings;wait:stable;back"
+affirm "Open settings?" "Open=taptext:Settings" "Skip=none" --timeout 15000
+chat Hi from the agent
+patch sb123 '[{"op":"set_threshold","step":"s1","value":0.8}]'
+install examples/packages/synthetic-maa-demo.musebridge   # or a URL [SHA256]; user approves in an overlay
+modes | run pkgm4x1z_0 --max 100 | stopmode                 # run needs approval on the phone too
+pause | resume | stop
+```
+
+The agent can install packages (`install_package`) and run installed modes (`run_mode`). Neither
+happens without the user tapping **Install** / **Run** in the affirmation overlay on the phone.
+Daemon installs never add apps to the allowlist.
+
+You can also use the `BridgeDaemon` class from Python: `start()`, `send()`, `request_state()`,
+`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `wait_for()`. Every message is documented in
+[docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Permissions and why
+
+| Permission | Why |
+|---|---|
+| Accessibility service (user-enabled) | Read the layout of allowlisted apps, perform gestures, take screenshots (Android 11+), draw overlays without extra permission |
+| `INTERNET` | TCP connection to your daemon |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Keep the bridge connection alive while you use other apps |
+| `POST_NOTIFICATIONS` | The "bridge running" notification with a STOP button |
+| `SYSTEM_ALERT_WINDOW` | Affirmation overlay fallback when the accessibility service is off |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Opt-in system dialog so the bridge is not killed in background |
+| `VIBRATE` | Short tick when an affirmation appears (optional) |
+
+The app does not request SMS, contacts, location, camera or microphone.
+
+## Privacy and safety model
+
+- **Allowlist:** only apps you allow are serialized for the daemon or automated. An empty list means nothing is allowed. Muse Bridge never automates itself.
+- **Pause:** a global switch. While paused, no actions run and no layout is sent.
+- **Kill switch:** the emergency stop (dashboard or notification) stops everything and turns the accessibility service off. You re-enable it by hand.
+- **Password fields are never read:** for `isPassword` nodes only a `p:1` flag is emitted, and `set_text` never targets them.
+- **Token auth:** HMAC-SHA256 challenge–response, so the token never crosses the wire. It is stored in app-private storage that is excluded from Android backup and device transfer. The in-app backup leaves it out unless you opt in with a passphrase.
+- **Expiring plans:** delayed actions are refused instead of being executed late.
+- **Local-first:** storyboards and teach recordings stay on the phone unless you send, share or export something.
+- **Packages are data, never code:** package JSON and images are read; code-like files are listed and ignored. Every install and every agent-requested run needs your approval.
+- **Synthetic examples only:** every address, token and name in this repository is an example (`192.0.2.10`, `change-me`, `com.example.app`).
+
+## Not yet
+
+- Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing.
+- No TLS on the daemon channel (use `adb reverse`, an SSH tunnel or a VPN).
+- **MaaFramework support is an importer plus a basic-node runner subset, not a MaaFramework port.**
+  - Supported: TemplateMatch (first template only, on a downscaled screenshot), FeatureMatch approximated as template match, DirectHit, and OCR **only as accessibility text**. There is no on-device OCR, so OCR nodes in games/canvas apps will not match.
+  - Supported actions: Click, LongPress, Swipe with a fixed end, Back/Home keys, InputText, StartApp, StopTask, DoNothing.
+  - Not supported: ColorMatch, neural-network recognisers, Custom recognisers/actions, StopApp (needs root), other key codes, MultiSwipe and many tuning fields. These are imported as clearly marked *ask user* steps and listed in the import report, never silently dropped.
+  - Real MaaEnd/MAA resource packs depend on custom code and will import with many unsupported steps. None have been tested on a device yet.
+- The auto runner is new and unverified on devices. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.
+- Backups are restored whole-storyboard (merge picks the newer copy per id; it does not merge individual steps). A lost passphrase means the token must be re-paired.
+- Package downloads over `http://` are allowed but flagged as unencrypted. Supply an expected SHA-256 when installing from a URL.
+- Keyframe conditions (`keyframe_visible/gone`) inside daemon `wait` actions are refused. They only work inside storyboard runs.
+- Screenshots are not sent over the daemon channel (layout only), and frames are not streamed.
+- Replay uses recorded frames without recorded texts, so risky steps' text requirement is only checked live.
+- Teach mode uses a fixed square region around the touch. Refine it afterwards with "Re-mark region".
+- The UI is English, with Indonesian only for system-visible strings (app name, accessibility description, notification).
+- The token is stored in plain app-private preferences (no Android Keystore encryption yet).
+
+## License
+
+MIT, © 2026 AtuyNee. See [LICENSE](LICENSE).

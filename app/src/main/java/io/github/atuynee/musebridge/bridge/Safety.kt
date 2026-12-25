@@ -1,0 +1,78 @@
+package io.github.atuynee.musebridge.bridge
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
+import io.github.atuynee.musebridge.a11y.ScreenGrabber
+import io.github.atuynee.musebridge.affirm.AffirmationOverlay
+import io.github.atuynee.musebridge.engine.Msg
+
+/** Pause, kill switch and the bridge start/stop helpers. */
+object Safety {
+    fun startBridge(ctx: Context): String? {
+        val s = BridgeSettings(ctx)
+        if (!s.isConfigured) return "Enter daemon host, port and token first."
+        s.bridgeEnabled = true
+        val i = Intent(ctx, BridgeService::class.java)
+        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        return null
+    }
+
+    fun stopBridge(ctx: Context) {
+        BridgeSettings(ctx).bridgeEnabled = false
+        ctx.stopService(Intent(ctx, BridgeService::class.java))
+    }
+
+    fun setPaused(ctx: Context, paused: Boolean, reason: String) {
+        BridgeSettings(ctx).paused = paused
+        if (paused) {
+            MuseAccessibilityService.instance?.executor?.cancelAll()
+            io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("paused")
+        }
+        BridgeHub.log(if (paused) "automation PAUSED ($reason)" else "automation resumed ($reason)")
+        BridgeHub.send(statusMsg(ctx))
+    }
+
+    /**
+     * Emergency stop / kill switch: pause, cancel every pending gesture and plan, remove all
+     * overlays, stop the bridge service and turn the accessibility service off. The user has to
+     * re-enable the accessibility service manually afterwards — that is deliberate.
+     */
+    fun emergencyStop(ctx: Context, reason: String) {
+        val s = BridgeSettings(ctx)
+        s.paused = true
+        AffirmationOverlay.dismiss()
+        io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("emergency stop")
+        MuseAccessibilityService.instance?.let { svc ->
+            svc.executor.cancelAll()
+            svc.overlays.removeAll()
+        }
+        BridgeHub.send(Msg.Event("emergency_stop", mapOf("reason" to reason)))
+        stopBridge(ctx)
+        BridgeHub.log("EMERGENCY STOP ($reason)")
+        MuseAccessibilityService.instance?.disableSelf()
+    }
+
+    /** Daemon-requested stop: pause and disconnect, but leave the accessibility service on. */
+    fun remoteStop(ctx: Context, reason: String) {
+        BridgeSettings(ctx).paused = true
+        AffirmationOverlay.dismiss()
+        io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("stopped by daemon")
+        MuseAccessibilityService.instance?.executor?.cancelAll()
+        BridgeHub.log("stopped by daemon ($reason)")
+        stopBridge(ctx)
+    }
+
+    fun statusMsg(ctx: Context): Msg.Status {
+        val s = BridgeSettings(ctx)
+        return Msg.Status(
+            paused = s.paused,
+            accessibility = MuseAccessibilityService.instance != null,
+            overlay = Settings.canDrawOverlays(ctx),
+            allowlist = if (s.allowAll) -1 else s.allowlist.size,
+            screenshots = ScreenGrabber.supported && MuseAccessibilityService.instance != null
+        )
+    }
+}

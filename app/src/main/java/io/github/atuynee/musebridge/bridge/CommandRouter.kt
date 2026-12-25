@@ -1,0 +1,182 @@
+package io.github.atuynee.musebridge.bridge
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
+import io.github.atuynee.musebridge.affirm.AffirmationOverlay
+import io.github.atuynee.musebridge.engine.Msg
+import io.github.atuynee.musebridge.engine.PackageArchive
+import io.github.atuynee.musebridge.engine.PackageUrls
+import io.github.atuynee.musebridge.pkg.PackageInstaller
+import io.github.atuynee.musebridge.pkg.PackageRegistry
+import io.github.atuynee.musebridge.run.AutoRunner
+import io.github.atuynee.musebridge.storyboard.StoryboardStore
+import kotlin.concurrent.thread
+
+/** Handles daemon → phone messages. Called on the client's reader thread. */
+class CommandRouter(ctx: Context) {
+    private val app = ctx.applicationContext
+    private val main = Handler(Looper.getMainLooper())
+    private val settings = BridgeSettings(app)
+
+    fun handle(msg: Msg) {
+        when (msg) {
+            is Msg.Ping -> BridgeHub.send(Msg.Pong(msg.id))
+            is Msg.RequestState -> main.post { BridgeHub.send(stateFor(msg.id)) }
+            is Msg.ActionCmd -> main.post { runPlan(msg) }
+            is Msg.Affirm -> main.post { showAffirm(msg) }
+            is Msg.Chat -> {
+                BridgeHub.addChat(BridgeHub.ChatEntry("agent", msg.text, System.currentTimeMillis(), msg.context?.toString()))
+            }
+            is Msg.GraphPatch -> {
+                val store = StoryboardStore(app)
+                val (history, error) = store.applyPatch(msg.storyboard, msg.ops, msg.note)
+                if (history != null) {
+                    BridgeHub.log("graph patch applied to ${msg.storyboard}: v${history.current.version} (${msg.note})")
+                    BridgeHub.send(Msg.GraphPatchResult(msg.id, "applied", history.current.version, ""))
+                } else {
+                    BridgeHub.log("graph patch rejected: $error")
+                    BridgeHub.send(Msg.GraphPatchResult(msg.id, "rejected", 0, error ?: "unknown"))
+                }
+                BridgeHub.changed()
+            }
+            is Msg.InstallPackage -> thread(name = "mb-daemon-install") { installPackage(msg) }
+            is Msg.ListModes -> BridgeHub.send(Msg.Modes(msg.id, listModes()))
+            is Msg.RunMode -> main.post { runMode(msg) }
+            is Msg.StopMode -> {
+                val had = AutoRunner.current != null
+                AutoRunner.stopCurrent("daemon stop_mode")
+                BridgeHub.send(Msg.RunResult(msg.id, "", if (had) "stopping" else "idle", 0, if (had) "stop requested" else "no mode running"))
+            }
+            is Msg.Pause -> main.post { Safety.setPaused(app, true, "daemon: ${msg.reason}") }
+            is Msg.Resume -> main.post { Safety.setPaused(app, false, "daemon") }
+            is Msg.Stop -> main.post { Safety.remoteStop(app, msg.reason) }
+            is Msg.Challenge, is Msg.HelloOk, is Msg.AuthError -> BridgeHub.log("unexpected ${msg.type} after auth")
+            else -> BridgeHub.send(Msg.Error("unsupported", "phone does not accept '${msg.type}'"))
+        }
+    }
+
+    private fun stateFor(id: String): Msg {
+        val svc = MuseAccessibilityService.instance
+            ?: return Msg.State(id, "", null, settings.paused, false, "accessibility service is off")
+        return svc.snapshotState(id)
+    }
+
+    private fun runPlan(cmd: Msg.ActionCmd) {
+        val svc = MuseAccessibilityService.instance
+        if (svc == null) {
+            BridgeHub.send(Msg.ActionResult(cmd.plan.id, "failed", "accessibility service is off", 0))
+            return
+        }
+        BridgeHub.log("plan ${cmd.plan.id}: ${cmd.plan.describe()}")
+        svc.executor.runPlan(cmd.plan) { status, detail, executed ->
+            BridgeHub.log("plan ${cmd.plan.id} → $status $detail")
+            BridgeHub.send(Msg.ActionResult(cmd.plan.id, status, detail, executed))
+        }
+    }
+
+    private fun showAffirm(a: Msg.Affirm) {
+        val shown = AffirmationOverlay.show(app, a) { choice, label, status, detail ->
+            BridgeHub.log("affirm ${a.id} → $status ${label ?: ""}")
+            BridgeHub.send(Msg.AffirmResult(a.id, choice, label, status, detail))
+        }
+        if (!shown) {
+            BridgeHub.send(Msg.AffirmResult(a.id, null, null, "failed", "no overlay available (enable accessibility or overlay permission)"))
+        }
+    }
+
+    /**
+     * Daemon-requested install: fetch/decode, fully validate, then ask the user in the overlay.
+     * Nothing is installed without an explicit "Install" tap; apps are never auto-allowlisted.
+     */
+    private fun installPackage(m: Msg.InstallPackage) {
+        fun reply(status: String, detail: String, p: io.github.atuynee.musebridge.pkg.ParsedPackage? = null,
+                  boards: List<Map<String, Any?>> = emptyList()) {
+            BridgeHub.log("install ${m.id} → $status $detail")
+            BridgeHub.send(Msg.InstallResult(m.id, status, p?.manifest?.name, p?.manifest?.version, boards,
+                p?.notes?.map { it.line() }?.take(200) ?: emptyList(), detail))
+        }
+        val parsed = try {
+            if (m.url != null) {
+                val resolved = PackageUrls.resolve(m.url)
+                val bytes = PackageInstaller.download(resolved)
+                PackageInstaller.parse(PackageArchive.read(bytes), "daemon: " + PackageUrls.host(resolved), PackageArchive.sha256(bytes),
+                    insecure = PackageUrls.isInsecure(resolved), expectedSha = m.sha256,
+                    fallbackName = resolved.substringAfterLast('/').substringBefore('?').removeSuffix(".zip"))
+            } else {
+                val bytes = java.util.Base64.getDecoder().decode(m.dataB64 ?: "")
+                PackageInstaller.parse(PackageArchive.read(bytes), "daemon: inline data", PackageArchive.sha256(bytes),
+                    expectedSha = m.sha256, fallbackName = "Daemon package")
+            }
+        } catch (e: Exception) {
+            reply("failed", "could not read package: ${e.message}")
+            return
+        }
+        if (parsed.blocking.isNotEmpty()) {
+            reply("rejected", parsed.blocking.joinToString("; "), parsed)
+            return
+        }
+        val question = "The agent wants to install a package.\n" +
+            (if (m.note.isNotBlank()) "Agent note: ${m.note.take(200)}\n" else "") +
+            PackageInstaller.summary(parsed) +
+            "\nApps are NOT added to the allowlist; review the modes in the sandbox before running."
+        main.post {
+            val shown = AffirmationOverlay.showLocal(app, question, listOf("Install", "Cancel"), 60_000) { choice ->
+                when (choice) {
+                    0 -> thread(name = "mb-daemon-install2") {
+                        try {
+                            val out = PackageInstaller.install(app, parsed, allowApps = false)
+                            BridgeHub.changed()
+                            reply("installed", "package ${out.packageId}", parsed,
+                                out.storyboards.map { mapOf("id" to it.id, "name" to it.name, "steps" to it.steps.size) })
+                        } catch (e: Exception) {
+                            reply("failed", "install error: ${e.message}", parsed)
+                        }
+                    }
+                    null -> reply("timeout", "no answer from the user", parsed)
+                    else -> reply("declined", "user declined", parsed)
+                }
+            }
+            if (!shown) reply("failed", "no overlay available to ask the user (enable accessibility or overlay permission)", parsed)
+        }
+    }
+
+    private fun listModes(): List<Map<String, Any?>> {
+        val reg = PackageRegistry(app)
+        return StoryboardStore(app).list().map { g ->
+            mapOf("id" to g.id, "name" to g.name, "source" to g.source, "steps" to g.steps.size,
+                "package" to reg.findByStoryboard(g.id)?.name,
+                "unsupported" to g.steps.count { it.note?.startsWith("UNSUPPORTED") == true })
+        }
+    }
+
+    /** Daemon-requested run: always confirmed by the user in the overlay first. */
+    private fun runMode(m: Msg.RunMode) {
+        val svc = MuseAccessibilityService.instance
+        if (svc == null) {
+            BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "failed", 0, "accessibility service is off")); return
+        }
+        val g = StoryboardStore(app).load(m.storyboard)?.graph
+        if (g == null) {
+            BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "failed", 0, "no such mode")); return
+        }
+        if (settings.paused) {
+            BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "paused", 0, "automation is paused")); return
+        }
+        val unsupported = g.steps.count { it.note?.startsWith("UNSUPPORTED") == true }
+        val q = "The agent wants to run mode \"${g.name}\" (${g.steps.size} steps, max ${m.maxSteps} actions)." +
+            (if (unsupported > 0) "\n$unsupported unsupported step(s) will stop and ask you." else "") +
+            "\nYou can stop it any time from the AUTO RUN panel or the notification."
+        val shown = AffirmationOverlay.showLocal(app, q, listOf("Run", "Cancel"), 45_000) { choice ->
+            if (choice != 0) {
+                BridgeHub.send(Msg.RunResult(m.id, m.storyboard, if (choice == null) "timeout" else "declined", 0, "user did not approve"))
+                return@showLocal
+            }
+            AutoRunner(svc, m.storyboard, m.maxSteps, onProgress = { BridgeHub.log("mode ${g.name}: $it") }) { status, steps, detail ->
+                BridgeHub.send(Msg.RunResult(m.id, m.storyboard, status, steps, detail))
+            }.start()
+        }
+        if (!shown) BridgeHub.send(Msg.RunResult(m.id, m.storyboard, "failed", 0, "no overlay available to ask the user"))
+    }
+}

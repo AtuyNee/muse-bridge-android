@@ -1,0 +1,39 @@
+{
+  "format": "musebridge-package",
+  "format_version": 1,
+  "kind": "maa",
+  "name": "Synthetic Maa demo",
+  "version": "1.0.0",
+  "author": "example-org",
+  "license": "MIT",
+  "source": "https://example.org/synthetic-maa-demo",
+  "description": "Synthetic MaaFramework-style pipeline: template match, OCR text, swipe, Back key, branching next/interrupt/on_error and one unsupported ColorMatch node.",
+  "capabilities": [
+    "gestures",
+    "screenshot",
+    "layout"
+  ],
+  "apps": [
+    "com.example.demo"
+  ],
+  "resolution": [
+    1280,
+    720
+  ],
+  "entries": [
+    {
+      "name": "Demo daily routine",
+      "entry": "DemoStart"
+    }
+  ],
+  "created_ms": 0,
+  "files": {
+    "README.txt": "c25c6fa0b6a63ffe2872775f65054b18d03bfc0513ad383b7896e46617608709",
+    "image/demo_close.png": "a78284c19d2685c90668efd2904e85647a391a95df975fa0799248e56cd76b7f",
+    "image/demo_done.png": "df3a1e56753bafac3c1656cbcff4af78acc3b5568e415f5cca9bce48700702dd",
+    "image/demo_start.png": "5d9de958cebf60e1eba2d2a1763767500514b1a925b0d297bbefb83bb6338e78",
+    "interface.json": "d1c1d7755b9da96fbf2d7dd48ca80ed93bcc8b7b459965b8f97eaf5c51ba21c9",
+    "pipeline/demo.json": "0054a4aa4d90de71352f6f72f5de1f261f3d50c3c2ab15e0055ba9da0188aaa8"
+  },
+  "checksum": "2b600357f343d0bda8a06ccf6d9748a959965ab371961399c0d26901ca0c8e06"
+}

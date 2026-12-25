@@ -1,0 +1,178 @@
+# Muse Bridge (Android)
+
+[English](README.md)
+
+Muse Bridge adalah aplikasi pendamping Android native yang menjembatani agen AI ("Muse") yang
+berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat dan hemat token
+karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
+menyetujui aksi dengan satu ketukan.
+
+> **Status: MVP.** Kode sudah bisa dikompilasi dan tes engine + daemon lulus, tetapi **belum
+> diverifikasi di perangkat nyata**. Masih ada bagian yang kasar. Lihat "Belum ada" di bawah.
+
+*Tangkapan layar: placeholder. Akan ditambahkan setelah aplikasi dijalankan di perangkat.*
+
+## Kanal
+
+| Kanal | Fungsi |
+|---|---|
+| **Layout native** | AccessibilityService mengubah pohon tampilan di layar menjadi JSON ringkas (teks, content description, batas ternormalisasi, clickable/editable/scrollable, nama kelas). Isi kolom kata sandi **tidak pernah** dibaca. |
+| **Visi storyboard** | Untuk layar kanvas, game, cloud-stream, atau video yang pohon layout-nya kosong. Anda menandai keyframe dengan poligon bebas (disimpan sebagai crop + mask + koordinat ternormalisasi, ditambah instruksi dan ambang keyakinan), lalu keyframe itu dicocokkan dengan frame langsung. |
+| **Cadangan ADB** | Panduan Wireless debugging. Daemon ADB eksternal di mesin agen tetap menjadi jalur pemulihan. Aplikasi ini sendiri tidak pernah menjalankan ADB. |
+
+## Fitur (masing-masing punya tombol berlabel di dasbor)
+
+- **Layout viewer**: tangkap pohon layout aplikasi mana pun (lewat tombol melayang) dan lihat persis apa yang akan diterima daemon. Anda bisa menyalinnya, atau mengirimnya ke daemon secara manual.
+- **Storyboards**: tangkap layar (Android 11+) atau impor gambar tangkapan layar, gambar poligon bebas, lalu pilih instruksi (*ketuk tengah / tunggu muncul / tunggu hilang / jangan pernah diketuk / tekan Back / tanya pengguna*), tingkat risiko, ambang, dan teks yang diharapkan. Storyboard bisa dilihat daftarnya dan dihapus.
+- **Teach mode**: lapisan transparan merekam ketukan, geseran, atau tahanan Anda beserta konteksnya (crop di sekitar jari, teks aksesibilitas terdekat, layar sebelum dan sesudah), lalu meneruskan gestur yang sama ke aplikasi di bawahnya. Langkah-langkah dirangkai menjadi graf storyboard dengan pra/pasca-kondisi, dan waktu yang dibutuhkan tiap layar untuk stabil dicatat agar batas tunggu bisa dipelajari.
+- **Preview sandbox**:
+  - daftar langkah yang menampilkan keyframe dan wilayah, data tangkapan, aksi yang direncanakan, kondisi, dan skor tiap langkah
+  - **replay** di atas rekaman
+  - **shadow mode**: menandai titik yang akan diketuk tanpa mengetuk apa pun
+  - mode **langkah demi langkah**: Check, lalu Approve, untuk tiap langkah
+  - edit manual: nama, instruksi, risiko, ambang, teks, urutan, hapus, tandai ulang wilayah
+  - **koreksi lewat chat** dengan agen, diterapkan sebagai patch graf dengan **riwayat versi dan undo**
+  - **Run mode (auto)**: menjalankan satu mode penuh tanpa diawasi, ala MaaFramework (kenali → aksi → `next` / `interrupt` / `on_error`). Perlu konfirmasi dulu dan bisa dihentikan dari panel melayang AUTO RUN
+  - langkah impor yang ditandai **UNSUPPORTED** dengan warna merah, edge tiap langkah, dan tombol *Import report*
+- **Affirmation test**: coba overlay afirmasi cepat secara lokal dengan opsi sintetis.
+- **Chat with agent**: chat biasa lewat kanal daemon.
+- **ADB fallback setup**: langkah Wireless debugging, perintah pemulihan, dan catatan status manual.
+- **Allowlist & pause**: pilih aplikasi mana yang boleh dibaca atau diotomatisasi, plus jeda global.
+- **Backup / Restore**: ekspor semua data aplikasi ke satu zip ber-checksum lewat pemilih file sistem. Isinya: pengaturan, allowlist, storyboard beserta template dan frame, graf teach mode, riwayat versi, dan daftar paket terpasang.
+  - Restore memvalidasi format dan setiap checksum, menampilkan pratinjau, lalu baru menanyakan **Merge** atau **Replace**.
+  - Token pairing tidak ikut kecuali Anda mencentang *Include pairing token*. Dalam hal itu token dienkripsi dengan passphrase Anda (PBKDF2 + AES-256-GCM).
+- **Share / Import**: ekspor satu storyboard sebagai paket `.musebridge` (manifest berisi nama/penulis/versi/lisensi/checksum, graf, dan templatenya). Bagikan lewat share sheet Android atau simpan ke file.
+  - Pratinjau ekspor menampilkan setiap teks dan gambar; *Strip captured texts* menghapus teks layar.
+  - Paket share tidak pernah berisi token, pengaturan host, atau frame layar penuh.
+  - Impor dari file atau URL menampilkan pratinjau dan butuh persetujuan Anda.
+- **Packages (Maa)**: pasang paket deklaratif, termasuk **pipeline gaya MaaFramework** (JSON pipeline + gambar template). Sumbernya bisa URL repositori atau zip rilis (dengan SHA-256 yang diharapkan, opsional), zip lokal, atau folder.
+  - Pratinjau pemasangan menampilkan status checksum, kapabilitas yang diminta, aplikasi target (tidak masuk allowlist kecuali Anda memilihnya), mode, dan laporan impor.
+  - Paket terpasang bisa dibuka di sandbox atau dicopot.
+  - Paket hanya berisi data: tidak ada isi paket yang pernah dieksekusi. Format dan kompatibilitas: [docs/PACKAGES.md](docs/PACKAGES.md) (bahasa Inggris).
+- **Emergency stop** (di dasbor dan notifikasi): menjeda, membatalkan semua aksi yang tertunda, menghapus overlay, menghentikan bridge, dan mematikan layanan aksesibilitas.
+
+### Afirmasi cepat
+
+Daemon mengirim pertanyaan beserta opsi. Setiap opsi membawa **rencana aksi yang sudah dihitung
+sebelumnya**. Saat Anda mengetuk sebuah opsi, ponsel langsung menjalankan rencana itu secara
+lokal, tanpa menunggu agen berpikir lagi, lalu melaporkan hasilnya. Bila diabaikan atau waktunya
+habis, tidak ada aksi apa pun.
+
+### Waktu berbasis kondisi
+
+Tidak ada replay berdasarkan jam. Setiap langkah menunggu sesuatu yang bisa diamati: keyframe,
+teks, indikator loading yang hilang, atau frame yang stabil. Batas tunggu dipelajari dari durasi
+transisi yang teramati (p90 × 1,5 + 300 ms, dibatasi 0,8–30 dtk). Aksi punya masa kedaluwarsa, dan
+watchdog berhenti lalu mengeskalasi bila keadaan layar tidak dikenal. **Lag tidak pernah
+menyebabkan ketukan terlalu awal**; lag hanya membuat ponsel menunggu lebih lama.
+
+### Mesin kemiripan
+
+Setiap pencocokan dinilai dengan bobot: templat visual bermask 0,55, teks 0,20, warna 0,15,
+posisi 0,10. Apa pun yang skornya minimal **0,40** tetap menjadi kandidat, sehingga perubahan
+visual kecil tidak membuat pencocokan dibuang. Boleh tidaknya aksi dijalankan bergantung pada
+tingkat risiko: navigasi butuh 0,65, normal 0,75, dan berisiko butuh **0,90 plus teks yang
+cocok**. Mesin ini murni Kotlin, tanpa impor Android, dan diuji dengan unit test di JVM.
+
+## Build
+
+Kebutuhan: **JDK 17** dan **Android SDK** dengan platform 36 (atur `ANDROID_HOME` atau
+`local.properties` → `sdk.dir`).
+
+```sh
+./gradlew :app:assembleDebug          # APK di app/build/outputs/apk/debug/
+./gradlew :app:testDebugUnitTest      # unit test JVM untuk engine
+python3 -m unittest -v server/test_bridge_daemon.py
+```
+
+Spesifikasi: Kotlin, minSdk 26, compile/target SDK 36, paket `io.github.atuynee.musebridge`.
+Dependensinya hanya AndroidX core-ktx (aplikasi) dan JUnit (tes). Tidak ada Compose, OkHttp, Room,
+atau OpenCV; UI dibangun dari View terprogram dengan satu gaya datar "Web 1.0 anime" yang sama.
+
+## Daemon
+
+`server/bridge_daemon.py` hanya butuh pustaka standar Python 3.
+
+```sh
+python3 server/bridge_daemon.py gen-token                     # mencetak token acak
+python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token change-me
+```
+
+Di ponsel, isi host, port, dan token di dasbor, lalu tekan **Start bridge**. Cara menjangkau
+daemon:
+
+- **USB / Wireless debugging:** jalankan `adb reverse tcp:8765 tcp:8765` dan gunakan host `127.0.0.1` di ponsel.
+- **LAN tepercaya:** `--host 0.0.0.0` dan alamat LAN PC, misalnya `192.0.2.10` (alamat contoh).
+- **Dari tempat lain:** tunnel SSH atau VPN. Kanal ini terautentikasi tetapi **tidak terenkripsi**.
+
+Perintah konsol (`help` menampilkan semuanya):
+
+```
+state                                   # minta dan cetak pohon layout
+tap 0.5 0.5 | swipe 0.5 0.8 0.5 0.2 | hold 0.5 0.5 900 | back | home
+text halo | taptext Settings
+plan "taptext:Settings;wait:stable;back"
+affirm "Buka pengaturan?" "Buka=taptext:Settings" "Lewati=none" --timeout 15000
+chat Halo dari agen
+patch sb123 '[{"op":"set_threshold","step":"s1","value":0.8}]'
+install examples/packages/synthetic-maa-demo.musebridge   # atau URL [SHA256]; pengguna menyetujui lewat overlay
+modes | run pkgm4x1z_0 --max 100 | stopmode                 # run juga butuh persetujuan di ponsel
+pause | resume | stop
+```
+
+Agen bisa memasang paket (`install_package`) dan menjalankan mode terpasang (`run_mode`). Keduanya
+tidak terjadi sebelum pengguna mengetuk **Install** / **Run** di overlay afirmasi di ponsel.
+Pemasangan dari daemon tidak pernah menambahkan aplikasi ke allowlist.
+
+Anda juga bisa memakai kelas `BridgeDaemon` dari Python: `start()`, `send()`, `request_state()`,
+`run_plan()`, `affirm()`, `install_package()`, `list_modes()`, `run_mode()`, `wait_for()`. Setiap pesan didokumentasikan di
+[docs/PROTOCOL.md](docs/PROTOCOL.md) (bahasa Inggris).
+
+## Izin dan alasannya
+
+| Izin | Alasan |
+|---|---|
+| Layanan aksesibilitas (diaktifkan pengguna) | Membaca layout aplikasi di allowlist, melakukan gestur, mengambil tangkapan layar (Android 11+), menggambar overlay tanpa izin tambahan |
+| `INTERNET` | Koneksi TCP ke daemon Anda |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Menjaga koneksi bridge tetap hidup saat Anda memakai aplikasi lain |
+| `POST_NOTIFICATIONS` | Notifikasi "bridge berjalan" dengan tombol STOP |
+| `SYSTEM_ALERT_WINDOW` | Cadangan overlay afirmasi ketika layanan aksesibilitas mati |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Dialog sistem opsional agar bridge tidak dimatikan di latar belakang |
+| `VIBRATE` | Getaran singkat saat afirmasi muncul (opsional) |
+
+Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
+
+## Model privasi dan keamanan
+
+- **Allowlist:** hanya aplikasi yang Anda izinkan yang diserialisasi untuk daemon atau diotomatisasi. Daftar kosong berarti tidak ada yang diizinkan. Muse Bridge tidak pernah mengotomatisasi dirinya sendiri.
+- **Jeda:** sakelar global. Selama dijeda, tidak ada aksi yang berjalan dan tidak ada layout yang dikirim.
+- **Kill switch:** emergency stop (di dasbor atau notifikasi) menghentikan semuanya dan mematikan layanan aksesibilitas. Anda mengaktifkannya lagi secara manual.
+- **Kolom kata sandi tidak pernah dibaca:** untuk node `isPassword` hanya penanda `p:1` yang dikirim, dan `set_text` tidak pernah menargetkannya.
+- **Autentikasi token:** challenge–response HMAC-SHA256, sehingga token tidak pernah melintasi jaringan. Token disimpan di penyimpanan privat aplikasi yang dikecualikan dari backup Android dan transfer perangkat. Backup di dalam aplikasi tidak menyertakannya kecuali Anda memilihnya dengan passphrase.
+- **Rencana yang kedaluwarsa:** aksi yang tertunda ditolak alih-alih dijalankan terlambat.
+- **Lokal lebih dulu:** storyboard dan rekaman teach tetap di ponsel kecuali Anda mengirim, membagikan, atau mengekspornya.
+- **Paket adalah data, bukan kode:** JSON dan gambar paket dibaca; file mirip kode dicantumkan lalu diabaikan. Setiap pemasangan dan setiap run yang diminta agen butuh persetujuan Anda.
+- **Hanya contoh sintetis:** semua alamat, token, dan nama di repositori ini adalah contoh (`192.0.2.10`, `change-me`, `com.example.app`).
+
+## Belum ada
+
+- Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat.
+- Belum ada TLS di kanal daemon (gunakan `adb reverse`, tunnel SSH, atau VPN).
+- **Dukungan MaaFramework berupa importer plus subset runner untuk node dasar, bukan port MaaFramework.**
+  - Yang didukung: TemplateMatch (hanya template pertama, di tangkapan layar yang diperkecil), FeatureMatch (didekati sebagai template match), DirectHit, dan OCR **hanya sebagai teks aksesibilitas**. Tidak ada OCR di perangkat, jadi node OCR di game/aplikasi canvas tidak akan cocok.
+  - Aksi yang didukung: Click, LongPress, Swipe dengan titik akhir tetap, tombol Back/Home, InputText, StartApp, StopTask, DoNothing.
+  - Yang tidak didukung: ColorMatch, pengenal neural network, pengenal/aksi Custom, StopApp (butuh root), kode tombol lain, MultiSwipe, dan banyak field penyetelan. Node-node ini diimpor sebagai langkah *tanya pengguna* yang ditandai jelas dan dicantumkan di laporan impor, tidak pernah dibuang diam-diam.
+  - Paket resource MaaEnd/MAA yang nyata bergantung pada kode kustom dan akan terimpor dengan banyak langkah unsupported. Belum ada yang diuji di perangkat.
+- Runner otomatis masih baru dan belum diverifikasi di perangkat. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.
+- Restore backup bekerja per storyboard utuh: merge memilih salinan yang lebih baru per id dan tidak menggabungkan langkah satu per satu. Jika passphrase hilang, token harus di-pairing ulang.
+- Unduhan paket lewat `http://` diizinkan tetapi ditandai tidak terenkripsi. Sertakan SHA-256 yang diharapkan saat memasang dari URL.
+- Kondisi keyframe (`keyframe_visible/gone`) di dalam aksi `wait` dari daemon ditolak. Kondisi ini hanya berfungsi di dalam run storyboard.
+- Tangkapan layar tidak dikirim lewat kanal daemon (hanya layout), dan frame tidak di-stream.
+- Replay memakai frame rekaman tanpa teks rekaman, jadi syarat teks untuk langkah berisiko hanya diperiksa saat run langsung.
+- Teach mode memakai wilayah persegi tetap di sekitar sentuhan. Perhalus setelahnya dengan "Re-mark region".
+- UI berbahasa Inggris; bahasa Indonesia baru tersedia untuk teks yang tampil di sistem (nama aplikasi, deskripsi aksesibilitas, notifikasi).
+- Token disimpan di preferensi privat aplikasi tanpa enkripsi (belum memakai Android Keystore).
+
+## Lisensi
+
+MIT, © 2026 AtuyNee. Lihat [LICENSE](LICENSE).

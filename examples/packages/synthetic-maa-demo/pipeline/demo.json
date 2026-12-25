@@ -1,0 +1,91 @@
+{
+  "DemoStart": {
+    "recognition": "TemplateMatch",
+    "template": "demo_start.png",
+    "roi": [
+      440,
+      480,
+      400,
+      160
+    ],
+    "threshold": 0.8,
+    "action": "Click",
+    "next": [
+      "DemoConfirm",
+      "DemoAlreadyDone"
+    ],
+    "on_error": [
+      "DemoRecover"
+    ]
+  },
+  "DemoConfirm": {
+    "recognition": "OCR",
+    "expected": "Confirm",
+    "roi": [
+      400,
+      300,
+      480,
+      120
+    ],
+    "action": "Click",
+    "next": [
+      "DemoSwipeList"
+    ],
+    "interrupt": [
+      "DemoCloseNotice"
+    ]
+  },
+  "DemoCloseNotice": {
+    "recognition": "TemplateMatch",
+    "template": "demo_close.png",
+    "action": "Click"
+  },
+  "DemoSwipeList": {
+    "action": "Swipe",
+    "begin": [
+      640,
+      560,
+      1,
+      1
+    ],
+    "end": [
+      640,
+      200,
+      1,
+      1
+    ],
+    "duration": 400,
+    "next": [
+      "DemoDone"
+    ]
+  },
+  "DemoAlreadyDone": {
+    "recognition": "ColorMatch",
+    "lower": [
+      0,
+      120,
+      0
+    ],
+    "upper": [
+      80,
+      255,
+      80
+    ],
+    "action": "DoNothing",
+    "next": [
+      "DemoDone"
+    ]
+  },
+  "DemoRecover": {
+    "action": "Key",
+    "key": 4,
+    "next": [
+      "DemoStart"
+    ]
+  },
+  "DemoDone": {
+    "recognition": "TemplateMatch",
+    "template": "demo_done.png",
+    "action": "StopTask"
+  }
+}

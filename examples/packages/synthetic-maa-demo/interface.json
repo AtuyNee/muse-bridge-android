@@ -1,0 +1,11 @@
+{
+  "name": "Synthetic Maa demo",
+  "version": "1.0.0",
+  "url": "https://example.org/synthetic-maa-demo",
+  "task": [
+    {
+      "name": "Demo daily routine",
+      "entry": "DemoStart"
+    }
+  ]
+}

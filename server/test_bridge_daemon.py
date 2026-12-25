@@ -1,0 +1,354 @@
+"""Unit tests for bridge_daemon (stdlib unittest only).
+
+Run:  python3 -m unittest -v server/test_bridge_daemon.py
+"""
+
+import json
+import os
+import socket
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import bridge_daemon as bd  # noqa: E402
+
+TOKEN = "change-me"  # synthetic example token
+
+
+class FakePhone:
+    """Minimal phone-side client speaking the protocol over loopback."""
+
+    def __init__(self, port: int, token: str = TOKEN):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.rfile = self.sock.makefile("rb")
+        challenge = self.recv()
+        assert challenge["type"] == "challenge", challenge
+        self.send({"type": "hello", "device": "test-phone", "app_version": "0.1.0",
+                   "proof": bd.make_proof(token, challenge["nonce"]), "protocol": 1, "capabilities": []})
+        self.reply = self.recv()
+
+    def send(self, msg: dict) -> None:
+        self.sock.sendall(bd.encode(msg))
+
+    def recv(self) -> dict:
+        line = self.rfile.readline()
+        if not line:
+            raise ConnectionError("closed")
+        return bd.decode(line)
+
+    def recv_type(self, t: str) -> dict:
+        while True:
+            m = self.recv()
+            if m["type"] == t:
+                return m
+
+    def close(self) -> None:
+        self.rfile.close()
+        self.sock.close()
+
+
+def wait_until(pred, timeout=3.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class FramingTests(unittest.TestCase):
+    def test_encode_decode_roundtrip(self):
+        msg = {"type": "chat", "id": "c1", "text": "line1\nline2 é", "from": "agent", "context": None}
+        raw = bd.encode(msg)
+        self.assertTrue(raw.endswith(b"\n"))
+        self.assertEqual(raw.count(b"\n"), 1)
+        self.assertEqual(bd.decode(raw), msg)
+
+    def test_decode_rejects_bad_input(self):
+        for bad in (b"not json", b"[1,2]", b'{"no_type":1}', b'{"type":5}'):
+            with self.assertRaises(bd.ProtocolError):
+                bd.decode(bad)
+        with self.assertRaises(bd.ProtocolError):
+            bd.encode({"x": 1})
+
+    def test_proof_matches_rfc4231_vector(self):
+        self.assertEqual(
+            bd.make_proof("Jefe", "what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+        )
+        self.assertTrue(bd.verify_proof(TOKEN, "n", bd.make_proof(TOKEN, "n")))
+        self.assertFalse(bd.verify_proof(TOKEN, "n", bd.make_proof("other", "n")))
+
+
+class BuilderTests(unittest.TestCase):
+    def test_action_specs(self):
+        self.assertEqual(bd.parse_action_spec("tap:0.5,0.25"), {"do": "tap", "x": 0.5, "y": 0.25})
+        self.assertEqual(bd.parse_action_spec("swipe:0.5,0.8,0.5,0.2,250")["ms"], 250)
+        self.assertEqual(bd.parse_action_spec("hold:0.1,0.2")["ms"], 800)
+        self.assertEqual(bd.parse_action_spec("back"), {"do": "back"})
+        self.assertEqual(bd.parse_action_spec("home"), {"do": "home"})
+        self.assertEqual(bd.parse_action_spec("text:hello world")["text"], "hello world")
+        self.assertEqual(bd.parse_action_spec("taptext:OK"), {"do": "tap_text", "text": "OK"})
+        w = bd.parse_action_spec("wait:text:Done,3000")
+        self.assertEqual(w["until"], {"cond": "text_visible", "text": "Done"})
+        self.assertEqual(w["timeout_ms"], 3000)
+        self.assertEqual(bd.parse_action_spec("wait:stable")["until"]["cond"], "frame_stable")
+        self.assertEqual(bd.parse_action_spec("wait:loading,2000")["timeout_ms"], 2000)
+        self.assertEqual(bd.parse_action_spec("wait:gone:Loading")["until"]["cond"], "text_gone")
+
+    def test_bad_specs(self):
+        for bad in ("tap:2,0.5", "tap:0.5", "teleport", "swipe:1,2", "wait:sometime"):
+            with self.assertRaises(ValueError):
+                bd.parse_action_spec(bad)
+
+    def test_plan_spec_and_affirm(self):
+        p = bd.parse_plan_spec("taptext:Settings; wait:stable; back")
+        self.assertEqual([a["do"] for a in p["actions"]], ["tap_text", "wait", "back"])
+        self.assertIsNone(bd.parse_plan_spec("none"))
+        a = bd.affirm_msg("Continue?", [("Yes", p), ("No", None)], 5000)
+        self.assertEqual(a["type"], "affirm")
+        self.assertEqual(a["options"][1], {"label": "No", "plan": None})
+        with self.assertRaises(ValueError):
+            bd.affirm_msg("q", [])
+
+    def test_console_builds_messages(self):
+        c = bd.Console(None, send=lambda m: True, out=lambda s: None)
+        self.assertEqual(c.build("tap 0.5 0.5")["plan"]["actions"][0]["do"], "tap")
+        self.assertEqual(c.build("swipe 0.5 0.9 0.5 0.1 400")["plan"]["actions"][0]["ms"], 400)
+        self.assertEqual(c.build("text hello there")["plan"]["actions"][0]["text"], "hello there")
+        aff = c.build('affirm "Open settings?" "Open=taptext:Settings" "Skip=none" --timeout 8000')
+        self.assertEqual(aff["timeout_ms"], 8000)
+        self.assertEqual([o["label"] for o in aff["options"]], ["Open", "Skip"])
+        self.assertEqual(aff["options"][0]["plan"]["ttl_ms"], 18000)
+        patch = c.build("patch sb1 '[{\"op\":\"set_threshold\",\"step\":\"s1\",\"value\":0.8}]'")
+        self.assertEqual(patch["type"], "graph_patch")
+        self.assertEqual(patch["ops"][0]["value"], 0.8)
+        self.assertEqual(c.build("pause")["type"], "pause")
+        self.assertEqual(c.build("stop now")["reason"], "now")
+        self.assertIsNone(c.build("help"))
+        with self.assertRaises(ValueError):
+            c.build("frobnicate")
+
+    def test_tree_lines(self):
+        tree = {"c": "FrameLayout", "b": [0, 0, 1, 1], "ch": [
+            {"c": "Button", "t": "OK", "k": 1, "b": [0.1, 0.2, 0.3, 0.4]},
+            {"c": "EditText", "p": 1, "e": 1},
+        ]}
+        lines = bd.tree_lines(tree)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("'OK'", lines[1])
+        self.assertIn("<C>", lines[1])
+        self.assertIn("[password]", lines[2])
+
+
+EXAMPLE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "packages")
+
+
+class PackageBuilderTests(unittest.TestCase):
+    def test_install_msg_url_and_inline(self):
+        m = bd.install_package_msg(url="https://example.org/demo.zip", sha256="AB" * 32, note="demo")
+        self.assertEqual(m["type"], "install_package")
+        self.assertEqual(m["url"], "https://example.org/demo.zip")
+        self.assertEqual(m["sha256"], "ab" * 32)
+        self.assertNotIn("data_b64", m)
+        data = b"PK\x03\x04 synthetic"
+        m2 = bd.install_package_msg(data=data)
+        import base64
+        import hashlib
+        self.assertEqual(base64.b64decode(m2["data_b64"]), data)
+        self.assertEqual(m2["sha256"], hashlib.sha256(data).hexdigest())  # computed when omitted
+        self.assertLess(len(bd.encode(m2)), bd.MAX_LINE_BYTES)
+
+    def test_install_msg_rejects_bad_input(self):
+        with self.assertRaises(ValueError):
+            bd.install_package_msg()
+        with self.assertRaises(ValueError):
+            bd.install_package_msg(url="https://example.org/a.zip", data=b"x")
+        with self.assertRaises(ValueError):
+            bd.install_package_msg(url="file:///etc/passwd")
+        with self.assertRaises(ValueError):
+            bd.install_package_msg(url="https://example.org/a.zip", sha256="nothex")
+        with self.assertRaises(ValueError):
+            bd.install_package_msg(data=b"x" * (bd.MAX_INLINE_PACKAGE_BYTES + 1))
+        # inline limit keeps a base64 line well under the framing limit
+        self.assertLess(bd.MAX_INLINE_PACKAGE_BYTES * 4 // 3 + 1024, bd.MAX_LINE_BYTES)
+
+    def test_mode_msgs(self):
+        self.assertEqual(bd.list_modes_msg()["type"], "list_modes")
+        r = bd.run_mode_msg("pkg1_0", max_steps=99999)
+        self.assertEqual((r["type"], r["storyboard"], r["max_steps"]), ("run_mode", "pkg1_0", 2000))
+        self.assertEqual(bd.run_mode_msg("x", 0)["max_steps"], 1)
+        with self.assertRaises(ValueError):
+            bd.run_mode_msg("")
+        self.assertEqual(bd.stop_mode_msg()["type"], "stop_mode")
+
+    def test_console_package_commands(self):
+        c = bd.Console(None, send=lambda m: True, out=lambda s: None)
+        m = c.build('install https://example.org/pkg.zip --note "daily demo"')
+        self.assertEqual((m["type"], m["url"], m["note"]), ("install_package", "https://example.org/pkg.zip", "daily demo"))
+        example = os.path.join(EXAMPLE_DIR, "synthetic-maa-demo.musebridge")
+        m = c.build(f"install {example}")
+        self.assertIn("data_b64", m)
+        self.assertEqual(c.build("modes")["type"], "list_modes")
+        r = c.build("run pkg1_0 --max 50")
+        self.assertEqual((r["storyboard"], r["max_steps"]), ("pkg1_0", 50))
+        self.assertEqual(c.build("stopmode")["type"], "stop_mode")
+        with self.assertRaises(ValueError):
+            c.build("install /nonexistent/file.zip")
+        with self.assertRaises(ValueError):
+            c.build("run")
+
+
+class ExamplePackageTests(unittest.TestCase):
+    """The checked-in synthetic example must verify with the documented checksum rules."""
+
+    def test_folder_and_zip_checksums(self):
+        import hashlib
+        import zipfile
+        folder = os.path.join(EXAMPLE_DIR, "synthetic-maa-demo")
+        with open(os.path.join(folder, "musebridge.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        self.assertEqual((manifest["format"], manifest["format_version"], manifest["kind"]), ("musebridge-package", 1, "maa"))
+        for key in ("name", "version", "license", "source", "capabilities", "checksum", "files"):
+            self.assertIn(key, manifest)
+        for path, want in manifest["files"].items():
+            with open(os.path.join(folder, path), "rb") as fh:
+                self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), want, path)
+        lines = "".join(f"{p}\t{h}\n" for p, h in sorted(manifest["files"].items()))
+        self.assertEqual(hashlib.sha256(lines.encode()).hexdigest(), manifest["checksum"])
+        with zipfile.ZipFile(os.path.join(EXAMPLE_DIR, "synthetic-maa-demo.musebridge")) as z:
+            names = set(z.namelist())
+            self.assertEqual(names, set(manifest["files"]) | {"musebridge.json"})
+            for path, want in manifest["files"].items():
+                self.assertEqual(hashlib.sha256(z.read(path)).hexdigest(), want, path)
+        # synthetic only: placeholder app id and no credential-like keys
+        self.assertEqual(manifest["apps"], ["com.example.demo"])
+        blob = json.dumps(manifest).lower()
+        for word in ("token", "password", "secret", "cookie"):
+            self.assertNotIn(word, blob)
+
+
+class DaemonTests(unittest.TestCase):
+    def setUp(self):
+        self.daemon = bd.BridgeDaemon("127.0.0.1", 0, TOKEN, ping_interval=60).start()
+
+    def tearDown(self):
+        self.daemon.stop()
+
+    def test_auth_success_and_round_trip(self):
+        phone = FakePhone(self.daemon.port)
+        try:
+            self.assertEqual(phone.reply["type"], "hello_ok")
+            self.assertTrue(wait_until(lambda: self.daemon.connected))
+
+            # daemon -> phone action
+            p = bd.plan([bd.tap(0.5, 0.5)])
+            self.assertTrue(self.daemon.send(bd.action_msg(p)))
+            got = phone.recv_type("action")
+            self.assertEqual(got["plan"]["actions"][0], {"do": "tap", "x": 0.5, "y": 0.5})
+
+            # phone -> daemon result
+            phone.send({"type": "action_result", "plan": p["id"], "status": "ok", "detail": "", "executed": 1})
+            res = self.daemon.wait_for("action_result", 3)
+            self.assertEqual(res["status"], "ok")
+
+            # request_state round trip, answered by the fake phone from a thread
+            import threading
+
+            def answer():
+                req = phone.recv_type("request_state")
+                phone.send({"type": "state", "id": req["id"], "package": "com.example.app",
+                            "paused": False, "allowed": True, "tree": {"root": {"c": "FrameLayout"}}})
+
+            t = threading.Thread(target=answer)
+            t.start()
+            st = self.daemon.request_state(timeout=3)
+            t.join(3)
+            self.assertIsNotNone(st)
+            self.assertEqual(st["package"], "com.example.app")
+            self.assertIs(self.daemon.last_state, st)
+
+            # phone ping gets a pong
+            phone.send({"type": "ping", "id": "x1"})
+            self.assertEqual(phone.recv_type("pong")["id"], "x1")
+
+            # malformed line produces an error but keeps the connection
+            phone.sock.sendall(b"garbage\n")
+            self.assertEqual(phone.recv_type("error")["code"], "bad_message")
+            self.assertTrue(self.daemon.connected)
+        finally:
+            phone.close()
+        self.assertTrue(wait_until(lambda: not self.daemon.connected))
+
+    def test_wrong_token_rejected(self):
+        phone = FakePhone(self.daemon.port, token="wrong-token")
+        try:
+            self.assertEqual(phone.reply["type"], "auth_error")
+            self.assertFalse(self.daemon.connected)
+            self.assertFalse(self.daemon.send({"type": "ping", "id": "1"}))
+        finally:
+            phone.close()
+
+    def test_new_phone_replaces_old(self):
+        a = FakePhone(self.daemon.port)
+        b = FakePhone(self.daemon.port)
+        try:
+            self.assertEqual(b.reply["type"], "hello_ok")
+            self.assertTrue(wait_until(lambda: self.daemon.session is not None
+                                       and self.daemon.session.hello.get("device") == "test-phone"))
+            self.daemon.send({"type": "chat", "id": "c", "text": "hi", "from": "agent", "context": None})
+            self.assertEqual(b.recv_type("chat")["text"], "hi")
+        finally:
+            a.close()
+            b.close()
+
+    def test_install_list_run_round_trip(self):
+        import threading
+        phone = FakePhone(self.daemon.port)
+        try:
+            self.assertTrue(wait_until(lambda: self.daemon.connected))
+
+            def phone_side():
+                req = phone.recv_type("install_package")
+                phone.send({"type": "install_result", "id": req["id"], "status": "installed",
+                            "package": "Synthetic Maa demo", "version": "1.0.0",
+                            "storyboards": [{"id": "pkg1_0", "name": "Demo daily routine", "steps": 7}],
+                            "report": ["UNSUPPORTED [DemoAlreadyDone]: recognition ColorMatch"], "detail": "package pkg1"})
+                req = phone.recv_type("list_modes")
+                phone.send({"type": "modes", "id": req["id"], "modes": [
+                    {"id": "pkg1_0", "name": "Demo daily routine", "source": "maa:Synthetic Maa demo", "steps": 7,
+                     "package": "Synthetic Maa demo", "unsupported": 1}]})
+                req = phone.recv_type("run_mode")
+                phone.send({"type": "event", "kind": "mode_progress", "data": {"storyboard": req["storyboard"], "executed": 1}})
+                phone.send({"type": "run_result", "id": "other", "storyboard": "x", "status": "done", "steps": 0, "detail": ""})
+                phone.send({"type": "run_result", "id": req["id"], "storyboard": req["storyboard"],
+                            "status": "declined", "steps": 0, "detail": "user did not approve"})
+
+            t = threading.Thread(target=phone_side)
+            t.start()
+            res = self.daemon.install_package(url="https://example.org/synthetic-maa-demo.zip", timeout=5)
+            self.assertEqual(res["status"], "installed")
+            self.assertEqual(res["storyboards"][0]["id"], "pkg1_0")
+            modes = self.daemon.list_modes(timeout=5)
+            self.assertEqual(modes[0]["unsupported"], 1)
+            run = self.daemon.run_mode("pkg1_0", timeout=5)
+            self.assertEqual((run["status"], run["storyboard"]), ("declined", "pkg1_0"))  # matched by id, not the decoy
+            t.join(5)
+            self.assertTrue(self.daemon.wait_for("event", 2, lambda m: m.get("kind") == "mode_progress"))
+        finally:
+            phone.close()
+
+    def test_package_api_when_disconnected(self):
+        self.assertIsNone(self.daemon.install_package(url="https://example.org/a.zip", timeout=0.1))
+        self.assertIsNone(self.daemon.list_modes(timeout=0.1))
+        self.assertIsNone(self.daemon.run_mode("x", timeout=0.1))
+
+    def test_requires_token(self):
+        with self.assertRaises(ValueError):
+            bd.BridgeDaemon("127.0.0.1", 0, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

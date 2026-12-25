@@ -1,0 +1,250 @@
+package io.github.atuynee.musebridge.run
+
+import android.os.Handler
+import android.os.Looper
+import io.github.atuynee.musebridge.a11y.FloatingPanel
+import io.github.atuynee.musebridge.a11y.LiveObserver
+import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
+import io.github.atuynee.musebridge.affirm.AffirmationOverlay
+import io.github.atuynee.musebridge.bridge.BridgeHub
+import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.ConditionTracker
+import io.github.atuynee.musebridge.engine.GraphLink
+import io.github.atuynee.musebridge.engine.Instruction
+import io.github.atuynee.musebridge.engine.MatchResult
+import io.github.atuynee.musebridge.engine.Observation
+import io.github.atuynee.musebridge.engine.SimilarityEngine
+import io.github.atuynee.musebridge.engine.Step
+import io.github.atuynee.musebridge.engine.StoryboardGraph
+import io.github.atuynee.musebridge.engine.Template
+import io.github.atuynee.musebridge.engine.Verdict
+import io.github.atuynee.musebridge.engine.WaitCondition
+import io.github.atuynee.musebridge.engine.WaitStatus
+import io.github.atuynee.musebridge.engine.Watchdog
+import io.github.atuynee.musebridge.engine.WatchdogStatus
+import io.github.atuynee.musebridge.sandbox.SandboxLogic
+import io.github.atuynee.musebridge.storyboard.StoryboardStore
+
+/**
+ * Basic-node runner for a mode (storyboard graph), MaaFramework-style:
+ *  - the current *candidates* are the entry step, then the `next` list of the last executed step;
+ *  - each observation checks candidates in order; the first recognized one (preconditions met and,
+ *    for acting steps with a keyframe, the risk-tier verdict is ACT) is executed;
+ *  - when nothing is recognized within the learned wait bound, `interrupt` successors are tried
+ *    (and the run returns to the same candidates afterwards), then `on_error`, otherwise it
+ *    escalates and stops — it never acts on an unrecognized screen;
+ *  - "ask user" steps (including UNSUPPORTED imported nodes) pause for an on-screen answer.
+ * Gated by pause, allowlist and the kill switch before every action.
+ */
+class AutoRunner(
+    private val svc: MuseAccessibilityService,
+    private val graphId: String,
+    private val maxSteps: Int,
+    private val onProgress: (String) -> Unit,
+    private val onDone: (status: String, steps: Int, detail: String) -> Unit
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val store = StoryboardStore(svc)
+    private val settings = BridgeSettings(svc)
+    private var graph: StoryboardGraph = store.load(graphId)?.graph ?: StoryboardGraph(graphId, "missing")
+    private val templates: Map<String, Template> = SandboxLogic.loadTemplates(store, graph)
+    private val observer = LiveObserver(svc, SimilarityEngine(workWidth = 192), rasterWidth = 360)
+    private val watchdog = Watchdog(maxUnknownObservations = 30, maxUnknownMs = 20_000)
+    private val panel = FloatingPanel(svc)
+
+    private var candidates: List<String> = emptyList()
+    private var parent: String? = null
+    private var since = 0L
+    private var triedInterrupt = false
+    private val returnStack = ArrayDeque<List<String>>()
+    private var executed = 0
+    @Volatile private var stopped = false
+
+    fun start(): Boolean {
+        if (graph.steps.isEmpty()) {
+            onDone("failed", 0, "mode has no steps")
+            return false
+        }
+        if (settings.paused) {
+            onDone("paused", 0, "automation is paused")
+            return false
+        }
+        current?.stop("replaced by a new run")
+        current = this
+        panel.setTitle("AUTO RUN · ${graph.name}")
+        panel.setButtons("Stop run" to { stop("stopped by user") })
+        panel.show()
+        candidates = listOf(graph.steps[0].id)
+        since = System.currentTimeMillis()
+        status("started; looking for ${names(candidates)}")
+        main.post { loop() }
+        return true
+    }
+
+    fun stop(reason: String) {
+        if (stopped) return
+        finish("stopped", reason)
+    }
+
+    private fun names(ids: List<String>) = ids.mapNotNull { graph.step(it)?.name }.joinToString(" | ").take(120)
+
+    private fun status(msg: String) {
+        panel.setMessage("steps run: $executed/$maxSteps\n$msg")
+        onProgress(msg)
+    }
+
+    private fun loop() {
+        if (stopped) return
+        if (settings.paused) return finish("paused", "automation was paused")
+        if (executed >= maxSteps) return finish("max_steps", "stopped after $maxSteps steps")
+        val steps = candidates.mapNotNull { graph.step(it) }
+        val tpl = steps.mapNotNull { s -> templates[s.id]?.let { s.id to it } }.toMap()
+        val needFrame = tpl.isNotEmpty() || steps.any { s -> s.pre.any { it is WaitCondition.FrameStable } }
+        panel.hiddenWhile { done ->
+            observer.observe(needFrame, tpl) { obs, snap ->
+                done()
+                if (stopped) return@observe
+                val known = obs.copy(knownState = obs.knownState || steps.any { recognized(it, obs, snap.matches[it.id]) })
+                val wd = watchdog.observe(known)
+                if (wd is WatchdogStatus.Escalate) return@observe finish("escalated", wd.reason)
+                val hit = steps.firstOrNull { recognized(it, obs, snap.matches[it.id]) }
+                if (hit != null) {
+                    execute(hit, snap.matches[hit.id])
+                } else {
+                    waitOrFallback()
+                }
+            }
+        }
+    }
+
+    private fun recognized(s: Step, obs: Observation, m: MatchResult?): Boolean {
+        val preOk = ConditionTracker(s.pre, obs.timeMs, 1).update(obs) == WaitStatus.SATISFIED
+        if (!preOk) return false
+        if (s.plannedAction() != null && templates.containsKey(s.id)) {
+            return m != null && SandboxLogic.decide(s, m)?.verdict == Verdict.ACT
+        }
+        return true
+    }
+
+    private fun waitOrFallback() {
+        val bound = maxOf(3000L, candidates.maxOfOrNull { graph.waitBounds().boundFor(it) } ?: 5000L)
+        val waited = System.currentTimeMillis() - since
+        if (waited < bound) {
+            status("waiting for ${names(candidates)} (${waited / 1000}s/${bound / 1000}s)")
+            main.postDelayed({ loop() }, 300)
+            return
+        }
+        val p = parent
+        if (p != null && !triedInterrupt) {
+            val ints = graph.successors(p, GraphLink.KIND_INTERRUPT)
+            if (ints.isNotEmpty()) {
+                triedInterrupt = true
+                returnStack.addLast(candidates)
+                switchTo(ints, p, "trying interrupt nodes")
+                return
+            }
+        }
+        val errs = p?.let { graph.successors(it, GraphLink.KIND_ERROR) } ?: emptyList()
+        if (errs.isNotEmpty()) {
+            switchTo(errs, p, "nothing recognized; following on_error")
+            triedInterrupt = true
+            return
+        }
+        finish("escalated", "nothing recognized within ${bound}ms (looking for ${names(candidates)}); not acting")
+    }
+
+    private fun switchTo(ids: List<String>, from: String?, why: String) {
+        candidates = ids
+        parent = from
+        since = System.currentTimeMillis()
+        status("$why: ${names(ids)}")
+        main.postDelayed({ loop() }, 200)
+    }
+
+    private fun execute(s: Step, m: MatchResult?) {
+        when (s.instruction) {
+            Instruction.ASK_USER -> {
+                val q = "Mode \"${graph.name}\" needs you at \"${s.name}\"." + (s.note?.let { "\n$it" } ?: "")
+                status("asking the user: ${s.name}")
+                val shown = AffirmationOverlay.showLocal(svc, q, listOf("Done — continue", "Stop run"), 120_000) { choice ->
+                    if (choice == 0) afterStep(s) else finish("stopped", "user stopped at ${s.name}")
+                }
+                if (!shown) finish("failed", "cannot show the question overlay")
+                return
+            }
+            else -> Unit
+        }
+        val action = SandboxLogic.liveAction(s, m)
+        if (action == null) return afterStep(s)
+        if (settings.paused) return finish("paused", "automation was paused")
+        if (action !is io.github.atuynee.musebridge.engine.Action.LaunchApp) {
+            val pkg = svc.foregroundPackage()
+            if (!settings.isPackageAllowed(pkg, svc.packageName)) return finish("blocked", "'$pkg' is not on the allowlist")
+        }
+        status("${s.name}: ${action.describe()}")
+        panel.hide()
+        main.postDelayed({
+            if (stopped) return@postDelayed
+            svc.executor.perform(action) { ok, detail ->
+                if (stopped) return@perform
+                panel.show()
+                if (!ok) return@perform finish("failed", "${s.name}: $detail")
+                waitPost(s, System.currentTimeMillis())
+            }
+        }, 150)
+    }
+
+    private fun waitPost(s: Step, dispatched: Long) {
+        val bound = graph.waitBounds().boundFor(s.id)
+        val tracker = ConditionTracker(s.post, dispatched, bound)
+        fun poll() {
+            if (stopped) return
+            observer.observe(s.post.any { it is WaitCondition.FrameStable }, emptyMap()) { obs, _ ->
+                when (tracker.update(obs)) {
+                    WaitStatus.SATISFIED -> {
+                        store.recordTiming(graphId, s.id, System.currentTimeMillis() - dispatched)
+                        graph = store.load(graphId)?.graph ?: graph
+                        afterStep(s)
+                    }
+                    WaitStatus.WAITING -> main.postDelayed({ poll() }, 120)
+                    else -> finish("escalated", "${s.name}: screen did not settle within ${bound}ms")
+                }
+            }
+        }
+        poll()
+    }
+
+    private fun afterStep(s: Step) {
+        if (stopped) return
+        executed++
+        BridgeHub.send(io.github.atuynee.musebridge.engine.Msg.Event("mode_progress",
+            mapOf("storyboard" to graphId, "step" to s.id, "name" to s.name, "executed" to executed)))
+        if (s.note?.startsWith("StopTask") == true) return finish("done", "reached StopTask at ${s.name}")
+        val next = graph.successors(s.id)
+        triedInterrupt = false
+        when {
+            next.isNotEmpty() -> switchTo(next, s.id, "after ${s.name}")
+            returnStack.isNotEmpty() -> switchTo(returnStack.removeLast(), parent, "interrupt handled; back to")
+            else -> finish("done", "finished at ${s.name}")
+        }
+    }
+
+    private fun finish(statusText: String, detail: String) {
+        if (stopped) return
+        stopped = true
+        panel.hide()
+        if (current === this) current = null
+        BridgeHub.log("auto run ${graph.name}: $statusText — $detail")
+        onDone(statusText, executed, detail)
+    }
+
+    companion object {
+        @Volatile var current: AutoRunner? = null
+            private set
+
+        fun stopCurrent(reason: String) {
+            val r = current ?: return
+            Handler(Looper.getMainLooper()).post { r.stop(reason) }
+        }
+    }
+}

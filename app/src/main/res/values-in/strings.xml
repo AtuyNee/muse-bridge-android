@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Muse Bridge</string>
+    <string name="a11y_label">Muse Bridge</string>
+    <string name="a11y_description">Muse Bridge membaca tata letak layar (teks, deskripsi, posisi; tidak pernah isi kolom kata sandi) dari aplikasi yang Anda masukkan ke allowlist, dan melakukan ketuk, geser, serta Back/Home atas permintaan Anda atau agen yang terhubung. Gunakan Jeda atau Henti darurat di aplikasi kapan saja.</string>
+    <string name="notif_channel">Koneksi bridge</string>
+    <string name="notif_title">Muse Bridge berjalan</string>
+    <string name="notif_stop">STOP</string>
+</resources>

@@ -1,0 +1,31 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing material must never be committed
+*.keystore
+*.jks
+keystore.properties
+
+# Local pairing / runtime state
+*.log
+bridge-local.json
+
+# Python
+__pycache__/
+*.pyc
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Local build-session brief (contains maintainer VM paths)
+BRIEF.md

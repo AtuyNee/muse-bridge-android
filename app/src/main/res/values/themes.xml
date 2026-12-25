@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mb_bg">#FFF4F8</color>
+    <color name="mb_ink">#2B2D42</color>
+    <color name="mb_pink">#FF8FB1</color>
+    <color name="ic_bg">#FFE3EE</color>
+
+    <style name="Theme.MuseBridge" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/mb_bg</item>
+        <item name="android:colorPrimary">@color/mb_pink</item>
+        <item name="android:colorAccent">@color/mb_ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

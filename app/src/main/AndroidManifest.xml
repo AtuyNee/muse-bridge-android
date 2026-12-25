@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Daemon channel: plain TCP to the agent machine the user configures. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Keeps the bridge connection alive while the user works in other apps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Ongoing "bridge running" notification with a STOP action. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Affirmation overlay fallback when the accessibility service is off. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Lets the user exempt the bridge from battery optimization (opt-in system dialog). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Short haptic tick when an affirmation appears (optional). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- "Start app" steps resolve launcher activities of allowlisted apps (Android 11+ visibility). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MuseBridge">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".ui.LayoutViewerActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ui.AllowlistActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".storyboard.StoryboardListActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".storyboard.KeyframeEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".teach.TeachActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".sandbox.PreviewSandboxActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".affirm.AffirmationTestActivity" android:exported="false" />
+        <activity android:name=".chat.ChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".adb.AdbSetupActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".backup.BackupActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".pkg.ShareActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".pkg.PackagesActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".pkg.PackageImportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+
+        <!-- Read-only provider that hands exported .musebridge files to the share sheet. -->
+        <provider
+            android:name=".pkg.ShareProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <service
+            android:name=".a11y.MuseAccessibilityService"
+            android:exported="true"
+            android:label="@string/a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <service
+            android:name=".bridge.BridgeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+</manifest>
