@@ -29,19 +29,20 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
     /** Pure point logic (tap adds a point, drag appends a stroke; DOWN never erases). */
     val edit = io.github.atuynee.musebridge.engine.PolygonEdit(64)
     val polygon: List<NPoint> get() = edit.points
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.INK; style = Paint.Style.FILL }
+    // Lone Trail: dark canvas, orange polygon (the single accent), bone/muted hints.
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.BONE; style = Paint.Style.FILL }
 
     private val dst = RectF()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val fill = Paint().apply { color = Color.argb(90, 255, 143, 177); style = Paint.Style.FILL }
+    private val fill = Paint().apply { color = Color.argb(70, 255, 106, 26); style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Flat.INK; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 2).toFloat()
+        color = Flat.ORANGE; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 2).toFloat()
     }
-    private val frame = Paint().apply { color = Flat.INK; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 2).toFloat() }
+    private val frame = Paint().apply { color = Flat.LINE2; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 1).toFloat() }
     private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Flat.PINK; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 3).toFloat()
+        color = Flat.ORANGE; style = Paint.Style.STROKE; strokeWidth = Flat.dp(ctx, 3).toFloat()
     }
-    private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.INK; textSize = Flat.dp(ctx, 14).toFloat() }
+    private val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.MUTE; textSize = Flat.dp(ctx, 14).toFloat() }
 
     fun setPolygon(p: List<NPoint>) {
         edit.set(p)
@@ -58,7 +59,7 @@ class PolygonMarkView(ctx: Context) : View(ctx) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Flat.PINK_SOFT)
+        canvas.drawColor(Flat.DEEP)
         val b = bitmap
         if (b == null) {
             canvas.drawText(tr("kf.no_image"), Flat.dp(context, 12).toFloat(), Flat.dp(context, 24).toFloat(), hint)

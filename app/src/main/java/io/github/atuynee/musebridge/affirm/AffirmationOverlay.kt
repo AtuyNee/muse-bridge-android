@@ -1,7 +1,6 @@
 package io.github.atuynee.musebridge.affirm
 
 import android.content.Context
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,8 +17,14 @@ import io.github.atuynee.musebridge.a11y.OverlayHost
 import io.github.atuynee.musebridge.engine.Msg
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.ui.Flat
+import io.github.atuynee.musebridge.ui.Trail
 
 /**
+ * Explicit approval panel. Since the edge handle, daemon `affirm` options normally become ready
+ * options on the handle (OptionCenter, badge only); this panel is the fallback when the
+ * accessibility service is off (app overlay permission) and stays the explicit, local approval
+ * for "install this package?" / "run this mode?" ([showLocal]).
+ *
  * Fast affirmation: a question with option buttons. Each option carries a precomputed action
  * plan that runs locally the moment the user taps it — no round trip to the agent. Ignoring it
  * (timeout or "Ignore") means no action. The result is reported through [onResult].
@@ -47,21 +52,21 @@ object AffirmationOverlay {
         else if (Settings.canDrawOverlays(ctx)) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else return false
 
+        // Lone Trail overlay surface: near-opaque charcoal + light edge, readable over light and dark apps.
         val root = LinearLayout(windowCtx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Flat.layeredFrame(windowCtx)
-            val p = Flat.dp(windowCtx, 10)
-            setPadding(p, p, p, p)
+            background = Trail.overlaySurface(windowCtx)
+            val p = Flat.dp(windowCtx, 12)
+            setPadding(p, Flat.dp(windowCtx, 10), p, Flat.dp(windowCtx, 10))
         }
+        root.addView(Flat.micro(windowCtx, tr("ov.asks"), Flat.ORANGE))
         root.addView(TextView(windowCtx).apply {
-            text = tr("ov.asks")
-            setTextColor(Flat.INK)
-            setBackgroundColor(Flat.PINK_SOFT)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            textSize = 13f
-            setPadding(Flat.dp(windowCtx, 6), Flat.dp(windowCtx, 3), Flat.dp(windowCtx, 6), Flat.dp(windowCtx, 3))
+            text = a.question
+            setTextColor(Flat.BONE)
+            textSize = 16f
+            typeface = Flat.SANS_MEDIUM
+            setPadding(0, Flat.dp(windowCtx, 4), 0, Flat.dp(windowCtx, 2))
         })
-        root.addView(Flat.label(windowCtx, a.question, sizeSp = 16f, bold = true))
         val countdown = Flat.caption(windowCtx, "")
         root.addView(countdown)
         a.options.forEachIndexed { i, opt ->
@@ -74,13 +79,13 @@ object AffirmationOverlay {
             dismissWith(null, null, "dismissed", "user ignored; no action")
         })
 
-        val lp = OverlayHost.params(gravity = Gravity.BOTTOM, type = type).apply {
-            val m = Flat.dp(windowCtx, 8)
-            y = m + Flat.dp(windowCtx, 48)
+        val lp = OverlayHost.params(width = OverlayHost.panelWidth(windowCtx), gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, type = type).apply {
+            y = Flat.dp(windowCtx, 8) + Flat.dp(windowCtx, 96)
         }
         val manager = windowCtx.getSystemService(WindowManager::class.java)
         try {
-            manager.addView(root, lp)
+            // Never focusable: Back and the keyboard stay with the app underneath.
+            manager.addView(root, OverlayHost.enforceNotFocusable(lp))
         } catch (e: Exception) {
             return false
         }

@@ -165,23 +165,47 @@ def action_msg(p: dict) -> dict:
     return {"type": "action", "plan": p}
 
 
-def affirm_msg(question: str, options: list[tuple[str, Optional[dict]]], timeout_ms: int = 15_000,
-               affirm_id: Optional[str] = None) -> dict:
+RISKS = ("navigation", "normal", "risky", "account", "payment")
+
+
+def screen_condition(package: Optional[str] = None, text: Optional[str] = None) -> Optional[dict]:
+    """Screen the phone re-checks right before a ready option runs (None = no condition)."""
+    package = (package or "").strip() or None
+    text = (text or "").strip()[:120] or None
+    if package is None and text is None:
+        return None
+    return {"package": package, "text": text}
+
+
+def affirm_msg(question: str, options: list, timeout_ms: int = 15_000,
+               affirm_id: Optional[str] = None, screen: Optional[dict] = None) -> dict:
+    """options: (label, plan) or (label, plan, risk) tuples; plan may be None (answer only)."""
     if not options:
         raise ValueError("affirm needs at least one option")
     # An option plan expires ttl_ms after the phone receives it, i.e. while the question is still
     # on screen. Keep every plan valid for the whole question window (+10 s), otherwise a late
     # but legitimate tap would be refused as "expired".
     min_ttl = int(timeout_ms) + 10_000
-    options = [(label, None if p is None else {**p, "ttl_ms": max(int(p.get("ttl_ms", 10_000)), min_ttl)})
-               for label, p in options]
-    return {
+    out = []
+    for o in options:
+        label, p = o[0], o[1]
+        risk = o[2] if len(o) > 2 else None
+        entry: dict = {"label": label, "plan": None if p is None else {**p, "ttl_ms": max(int(p.get("ttl_ms", 10_000)), min_ttl)}}
+        if risk:
+            if risk not in RISKS:
+                raise ValueError(f"risk must be one of {', '.join(RISKS)}")
+            entry["risk"] = risk
+        out.append(entry)
+    m = {
         "type": "affirm",
         "id": affirm_id or next_id("a"),
         "question": question,
         "timeout_ms": int(timeout_ms),
-        "options": [{"label": label, "plan": p} for label, p in options],
+        "options": out,
     }
+    if screen:
+        m["screen"] = screen
+    return m
 
 
 def chat_msg(text: str, context: Optional[dict] = None) -> dict:
@@ -335,6 +359,32 @@ def parse_plan_spec(spec: str, ttl_ms: int = 10_000) -> dict:
     if not spec or spec.lower() == "none":
         return None  # type: ignore[return-value]
     return plan([parse_action_spec(s) for s in spec.split(";") if s.strip()], ttl_ms=ttl_ms)
+
+
+# A ready-option plan's ttl counts from the user's tap on the phone (it is re-stamped then), so
+# it only has to cover the plan's own run, not the time the question waits.
+OPTION_PLAN_TTL_MS = 60_000
+
+
+def parse_option_spec(spec: str, risk: Optional[str] = None) -> dict:
+    """LABEL=PLANSPEC → executable message option; a bare LABEL is an answer-only choice.
+
+    e.g. "Open settings=taptext:Settings;wait:text:Wi-Fi,4000"
+    """
+    label, sep, rest = spec.partition("=")
+    label = label.strip()
+    if not label:
+        raise ValueError(f"option '{spec}' has no label (LABEL=PLANSPEC)")
+    opt: dict = {"label": label}
+    if sep and rest.strip():
+        p = parse_plan_spec(rest, ttl_ms=OPTION_PLAN_TTL_MS)
+        if p is not None:
+            opt["action_plan"] = p
+    if risk:
+        if risk not in RISKS:
+            raise ValueError(f"risk must be one of {', '.join(RISKS)}")
+        opt["risk"] = risk
+    return opt
 
 
 # --------------------------------------------------------------------------------------------
@@ -877,6 +927,11 @@ def _print_incoming(msg: dict) -> None:
     elif t == "event" and msg.get("kind") == "mode_progress":
         d = msg.get("data") or {}
         print(f"\n[mode progress] {json.dumps(d, ensure_ascii=False)}")
+    elif t == "event" and msg.get("kind") == "timeline_batch":
+        # never dump events/frames to the terminal; `timeline BATCH` prints a stored batch
+        d = msg.get("data") or {}
+        print(f"\n[timeline batch {d.get('batch')}] {len(d.get('events') or [])} events, "
+              f"{len(d.get('frames') or [])} frame(s) from '{d.get('name', '')}'")
     else:
         print("\n<- " + json.dumps(msg, ensure_ascii=False))
 
@@ -897,9 +952,17 @@ def default_state_dir() -> str:
     return os.path.expanduser(os.environ.get("MUSE_BRIDGE_STATE", "~/.muse-bridge"))
 
 
+MAX_READY_CHOICES = 3
+
+
 def msg_send_msg(text: str, msg_type: str = "info", options: Optional[list] = None, urgent: bool = False,
                  timeout_s: Optional[int] = None, thread: Optional[str] = None, context: Optional[dict] = None,
-                 msg_id: Optional[str] = None) -> dict:
+                 msg_id: Optional[str] = None, screen: Optional[dict] = None) -> dict:
+    """options: strings (answer-only) or dicts {label, action_plan?, risk?} (executable ready options).
+
+    Executable options must name the screen they were computed for (screen condition with at least
+    a package): the phone re-checks it, plus pause/allowlist/expiry, before running anything.
+    """
     t = MSG_TYPES.get(msg_type.lower())
     if t is None:
         raise ValueError(f"unknown message type '{msg_type}' (info|question|data|choice|affirmation)")
@@ -908,6 +971,12 @@ def msg_send_msg(text: str, msg_type: str = "info", options: Optional[list] = No
     opts = [o if isinstance(o, dict) else {"label": str(o)} for o in (options or []) if str(o).strip()]
     if t == "quick_choice" and not opts:
         raise ValueError("a choice message needs --options")
+    runnable = [o for o in opts if o.get("action_plan")]
+    if runnable:
+        if len(opts) > MAX_READY_CHOICES:
+            raise ValueError(f"a message with executable options may have at most {MAX_READY_CHOICES} choices")
+        if not screen or not screen.get("package"):
+            raise ValueError("executable options need --screen-package (the app the plan was computed for)")
     mid = msg_id or next_id("m")
     m: dict = {"type": "msg_send", "id": mid, "thread": thread or "t_" + mid, "msg_type": t, "text": text,
                "options": opts, "urgent": bool(urgent)}
@@ -915,7 +984,88 @@ def msg_send_msg(text: str, msg_type: str = "info", options: Optional[list] = No
         m["timeout_s"] = max(5, int(timeout_s))
     if context:
         m["context"] = context
+    if screen:
+        m["screen"] = screen
     return m
+
+
+class TimelineStore:
+    """Recording batches from the phone (`timeline_batch` events), one JSON file per batch.
+
+    Deduplicated by batch id (the phone resends unacknowledged batches on reconnect). Frames,
+    only present when the user opted in on the phone, are decoded into separate JPEG files.
+    Files are mode 600 under <state-dir>/timeline/.
+    """
+
+    def __init__(self, root: str):
+        self.root = root
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _safe(s: str) -> str:
+        return "".join(c if c.isalnum() or c in "_.-" else "_" for c in s)[:160]
+
+    def _path(self, batch_id: str) -> str:
+        return os.path.join(self.root, self._safe(batch_id) + ".json")
+
+    def _write(self, path: str, data: bytes) -> None:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def add(self, data: dict, now: Optional[float] = None) -> str:
+        """Stores a batch; returns 'stored' or 'duplicate'. Raises ValueError on a malformed batch."""
+        batch_id = str(data.get("batch") or "")
+        if not batch_id or not isinstance(data.get("events"), list):
+            raise ValueError("timeline_batch needs 'batch' and 'events'")
+        with self.lock:
+            os.makedirs(self.root, exist_ok=True)
+            path = self._path(batch_id)
+            if os.path.exists(path):
+                return "duplicate"
+            rec = {k: v for k, v in data.items() if k != "frames"}
+            rec["received_at"] = now if now is not None else time.time()
+            files = []
+            for f in data.get("frames") or []:
+                try:
+                    raw = base64.b64decode(str(f.get("data_b64", "")), validate=True)
+                except (ValueError, TypeError):
+                    continue
+                name = f"{self._safe(batch_id)}_{int(f.get('seq', 0))}.jpg"
+                os.makedirs(os.path.join(self.root, "frames"), exist_ok=True)
+                self._write(os.path.join(self.root, "frames", name), raw)
+                files.append({"seq": f.get("seq"), "file": os.path.join("frames", name), "bytes": len(raw)})
+            if files:
+                rec["frame_files"] = files
+            self._write(path, json.dumps(rec, ensure_ascii=False).encode())
+            return "stored"
+
+    def get(self, batch_id: str) -> Optional[dict]:
+        try:
+            with open(self._path(batch_id), "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+
+    def index(self) -> list[dict]:
+        out = []
+        try:
+            names = sorted(n for n in os.listdir(self.root) if n.endswith(".json"))
+        except OSError:
+            return []
+        for n in names:
+            try:
+                with open(os.path.join(self.root, n), "r", encoding="utf-8") as fh:
+                    b = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            out.append({"batch": b.get("batch"), "recording": b.get("recording"), "name": b.get("name"),
+                        "from": b.get("from"), "to": b.get("to"), "events": len(b.get("events") or []),
+                        "frames": len(b.get("frame_files") or []), "received_at": b.get("received_at"),
+                        "summary": b.get("summary")})
+        return sorted(out, key=lambda b: b.get("received_at") or 0)
 
 
 class MessageQueue:
@@ -1018,6 +1168,13 @@ class MessageQueue:
             return a
 
 
+def timeline_reply(store: TimelineStore, batch: Optional[str]) -> dict:
+    if batch:
+        b = store.get(str(batch))
+        return {"status": "ok", "batch": b} if b else {"status": "error", "detail": f"no batch {batch!r}"}
+    return {"status": "ok", "batches": store.index()}
+
+
 def reply_matches(mid: str) -> Callable[[dict], bool]:
     return lambda i: i.get("id") == mid and i.get("kind") in ("msg_reply", "msg_timeout")
 
@@ -1029,9 +1186,10 @@ def is_user_message(i: dict) -> bool:
 class MessageHub:
     """Hooks the queue into a running daemon: acks phone events, flushes on reconnect."""
 
-    def __init__(self, daemon: "BridgeDaemon", mq: MessageQueue):
+    def __init__(self, daemon: "BridgeDaemon", mq: MessageQueue, timeline: Optional[TimelineStore] = None):
         self.daemon = daemon
         self.mq = mq
+        self.timeline = timeline or TimelineStore(os.path.join(os.path.dirname(mq.path) or ".", "timeline"))
 
     def handle(self, msg: dict) -> None:
         t = msg.get("type")
@@ -1042,6 +1200,15 @@ class MessageHub:
             return
         kind = msg.get("kind")
         data = msg.get("data") or {}
+        if kind == "timeline_batch":
+            # Ack only after the batch is on disk (also for a duplicate): the phone marks it done on ack.
+            try:
+                status = self.timeline.add(data)
+            except (ValueError, OSError) as exc:
+                self.daemon._log(f"timeline batch rejected: {exc}")
+                return
+            self.daemon.send({"type": "timeline_ack", "batch": str(data.get("batch")), "status": status})
+            return
         if kind in ("msg_user", "msg_reply"):
             self.mq.add_event(kind, data)
             # delivered_to_daemon only — never "read": that needs an explicit ack from Muse.
@@ -1092,7 +1259,9 @@ class MessageHub:
             return {"status": "sent" if self.ack(str(req.get("id", ""))) else "queued", "id": req.get("id")}
         if op == "status":
             return {"status": "ok", "connected": self.daemon.connected, "queued_for_phone": len(self.mq.outbox),
-                    "inbox": len(self.mq.items)}
+                    "inbox": len(self.mq.items), "timeline_batches": len(self.timeline.index())}
+        if op == "timeline":
+            return timeline_reply(self.timeline, req.get("batch"))
         return {"status": "error", "detail": f"unknown op {op!r}"}
 
 
@@ -1169,10 +1338,16 @@ def _queue_path(state_dir: str) -> str:
 
 
 def cmd_msg(args: argparse.Namespace) -> int:
-    opts = [o.strip() for o in (args.options or "").split(",") if o.strip()]
+    opts: list = [o.strip() for o in (args.options or "").split(",") if o.strip()]
     timeout = args.timeout or (300 if args.wait else None)
     try:
-        m = msg_send_msg(args.text, args.type, opts, args.urgent, timeout, args.thread)
+        # --option LABEL=PLANSPEC (repeatable): executable ready options, run locally on one tap.
+        opts += [parse_option_spec(o, getattr(args, "risk", None)) for o in (getattr(args, "option", None) or [])]
+        screen = screen_condition(getattr(args, "screen_package", None), getattr(args, "screen_text", None))
+        msg_type = args.type
+        if any(isinstance(o, dict) and o.get("action_plan") for o in opts) and msg_type == "info":
+            msg_type = "choice"
+        m = msg_send_msg(args.text, msg_type, opts, args.urgent, timeout, args.thread, screen=screen)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1199,6 +1374,16 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     if args.wait and not out.get("messages"):
         return EXIT_TIMEOUT
     return 0
+
+
+def cmd_timeline(args: argparse.Namespace) -> int:
+    """Lists stored recording batches, or prints one. Works without a running daemon (reads the files)."""
+    out = control_request(args.state_dir, {"op": "timeline", "batch": args.batch})
+    if out is None:
+        out = timeline_reply(TimelineStore(os.path.join(args.state_dir, "timeline")), args.batch)
+        out["daemon"] = "not running"
+    print(json.dumps(out, ensure_ascii=False))
+    return 0 if out.get("status") == "ok" else 2
 
 
 def cmd_ack(args: argparse.Namespace) -> int:
@@ -1265,16 +1450,30 @@ def main(argv: Optional[list[str]] = None) -> int:
     s.add_argument("--no-console", action="store_true", help="run without the interactive console")
     s.add_argument("--state-dir", default=default_state_dir(), help="message queue + control socket (default ~/.muse-bridge)")
     s.set_defaults(func=cmd_serve)
-    m = sub.add_parser("msg", help="send a message to the phone's session dock")
-    m.add_argument("text")
-    m.add_argument("--type", default="info", help="info|question|data|choice|affirmation")
-    m.add_argument("--options", default="", help="comma-separated quick choices")
-    m.add_argument("--urgent", action="store_true")
-    m.add_argument("--timeout", type=int, default=None, help="seconds the phone waits for an answer")
-    m.add_argument("--wait", action="store_true", help="block until reply/choice; exit 3 on timeout")
-    m.add_argument("--thread", default=None)
-    m.add_argument("--state-dir", default=default_state_dir())
-    m.set_defaults(func=cmd_msg)
+    def msg_args(p: argparse.ArgumentParser, default_type: str) -> None:
+        p.add_argument("text")
+        p.add_argument("--type", default=default_type, help="info|question|data|choice|affirmation")
+        p.add_argument("--options", default="", help="comma-separated answer-only quick choices")
+        p.add_argument("--option", action="append", default=[], metavar="LABEL=PLANSPEC",
+                       help="executable ready option (repeatable, max 3), e.g. 'Open=taptext:Settings'; "
+                            "the phone re-checks the screen and runs it locally on one tap")
+        p.add_argument("--risk", default=None, choices=RISKS, help="risk of the executable options "
+                       "(risky/account/payment need press-and-hold on the phone)")
+        p.add_argument("--screen-package", default=None, help="app the options were computed for (required with --option)")
+        p.add_argument("--screen-text", default=None, help="text that must be visible for the options to run")
+        p.add_argument("--urgent", action="store_true")
+        p.add_argument("--timeout", type=int, default=None, help="seconds the phone waits for an answer")
+        p.add_argument("--wait", action="store_true", help="block until reply/choice (with the local run result); exit 3 on timeout")
+        p.add_argument("--thread", default=None)
+        p.add_argument("--state-dir", default=default_state_dir())
+        p.set_defaults(func=cmd_msg)
+
+    msg_args(sub.add_parser("msg", help="send a message to the phone (edge handle badge + message screen)"), "info")
+    msg_args(sub.add_parser("options", help="send a question with ready options (affirmation-first); same flags as msg"), "choice")
+    t = sub.add_parser("timeline", help="list recording batches the phone sent, or print one")
+    t.add_argument("batch", nargs="?", default=None)
+    t.add_argument("--state-dir", default=default_state_dir())
+    t.set_defaults(func=cmd_timeline)
     i = sub.add_parser("inbox", help="print queued user messages from the phone (consumes them)")
     i.add_argument("--wait", type=float, default=0, help="wait up to N seconds for the next message; exit 3 if none")
     i.add_argument("--state-dir", default=default_state_dir())

@@ -45,7 +45,8 @@ class BridgeService : Service() {
             val c = DaemonClient(
                 host = s.host, port = s.port, token = s.token, deviceLabel = s.deviceLabel,
                 appVersion = appVersion(),
-                capabilities = listOf("layout", "gestures", "screenshot", "affirm", "chat", "graph_patch", "daemon_screenshot", "keyframe_wait", "messages"),
+                capabilities = listOf("layout", "gestures", "screenshot", "affirm", "chat", "graph_patch", "daemon_screenshot", "keyframe_wait", "messages",
+                    "ready_options", "timeline"),
                 onMessage = { router.handle(it) },
                 onConnected = { BridgeHub.send(Safety.statusMsg(this)) }
             )

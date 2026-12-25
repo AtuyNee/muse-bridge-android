@@ -40,16 +40,40 @@ class MuseAccessibilityService : AccessibilityService() {
         overlays = OverlayHost(this)
         instance = this
         BridgeHub.log("accessibility service connected")
-        io.github.atuynee.musebridge.session.SessionController.restore(this)
+        // A reconnect always builds a fresh, collapsed handle (never a duplicate).
+        HandleController.onServiceConnected(this)
+        if (io.github.atuynee.musebridge.session.SessionController.state(this).active) {
+            io.github.atuynee.musebridge.session.SessionController.say(this, io.github.atuynee.musebridge.engine.tr("session.restored"))
+        }
         BridgeHub.changed()
+    }
+
+    /**
+     * Timeline recording widens the event types (clicks, scrolls, text-change metadata, content
+     * changes) only while it runs; they are removed again on stop so the service stays quiet.
+     */
+    fun setRecordingEvents(on: Boolean) {
+        val info = serviceInfo ?: return
+        val extra = AccessibilityEvent.TYPE_VIEW_CLICKED or AccessibilityEvent.TYPE_VIEW_SCROLLED or
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        info.eventTypes = if (on) info.eventTypes or extra else info.eventTypes and extra.inv()
+        runCatching { serviceInfo = info }.onFailure { BridgeHub.log("could not change accessibility event types: ${it.message}") }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (io.github.atuynee.musebridge.record.TimelineRecorder.state != io.github.atuynee.musebridge.engine.RecState.OFF) {
+            runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.onEvent(this, event) }
+        }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            HandleController.onWindowsChanged(this)
+            return
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: return
             if (pkg == currentPackage) return
             currentPackage = pkg
+            HandleController.onForeground(this, pkg)
             if (pkg != packageName && pkg != "com.android.systemui") {
                 synchronized(recentPackages) {
                     recentPackages.remove(pkg)
@@ -82,6 +106,11 @@ class MuseAccessibilityService : AccessibilityService() {
         if (::executor.isInitialized) executor.cancelAll()
         teach?.stop()
         teach = null
+        // Recording needs this service: stop it honestly (marked "service gone"), keep what was recorded.
+        if (io.github.atuynee.musebridge.record.TimelineRecorder.state != io.github.atuynee.musebridge.engine.RecState.OFF) {
+            runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.stop(applicationContext, "accessibility off") }
+        }
+        HandleController.onServiceGone(this)
         if (::overlays.isInitialized) overlays.removeAll()
         BridgeHub.log("accessibility service disconnected")
         BridgeHub.changed()

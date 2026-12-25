@@ -91,11 +91,15 @@ object TreeSerializer {
         r4(r.right.toDouble() / w), r4(r.bottom.toDouble() / h)
     ).clamped()
 
-    /** Visible texts with bounds (passwords excluded) — input for the similarity engine. */
-    fun textNodes(root: AccessibilityNodeInfo, w: Int, h: Int): List<TextNode> {
+    /**
+     * Visible texts with bounds (passwords excluded) — input for the similarity engine.
+     * [skipEditable]: also leave out editable fields, whose text is what the user typed (timeline
+     * recording never stores typed contents).
+     */
+    fun textNodes(root: AccessibilityNodeInfo, w: Int, h: Int, skipEditable: Boolean = false): List<TextNode> {
         val out = ArrayList<TextNode>()
         walk(root, 0) { n ->
-            if (!n.isPassword) {
+            if (!n.isPassword && !(skipEditable && n.isEditable)) {
                 val t = n.text?.toString()?.takeIf { it.isNotBlank() } ?: n.contentDescription?.toString()?.takeIf { it.isNotBlank() }
                 if (t != null) {
                     val r = Rect()

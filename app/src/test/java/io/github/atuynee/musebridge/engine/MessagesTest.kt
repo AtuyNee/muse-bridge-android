@@ -44,6 +44,25 @@ class MessagesTest {
         assertNull(MessageLogic.reply(s, "m1", "", 5, 200, ctx, "rX").second)
     }
 
+    @Test fun executableOptionReplyCarriesLocalResult() {
+        val plan = ActionPlan("p_next", listOf(Action.TapText("Next")), 20_000)
+        val q = incoming("m1", MsgType.AFFIRMATION, options = listOf(MsgOption("Next", run = plan), MsgOption("Not now")))
+        val s = MessageLogic.receive(ThreadStore(), q.copy(screen = ScreenCondition("com.example.game")))
+        assertEquals("com.example.game", MessageLogic.find(s, "m1")!!.screen.pkg)
+        val result = mapOf("status" to "executed", "detail" to "", "executed" to 1L) // Long: what the JSON parser yields
+        val (s2, r) = MessageLogic.reply(s, "m1", "", 0, 200, ctx, "r1", result)
+        val data = MessageLogic.wire(s2, r!!).second
+        assertEquals("p_next", data["plan"]) // label falls back to the plan id
+        assertEquals(result, data["result"])
+        // persisted thread keeps plan + screen; a corrupt stored plan is dropped, not fatal
+        val back = MessageLogic.fromMap(Json.parseObject(Json.stringify(MessageLogic.toMap(s2))))
+        assertEquals(plan.actions, MessageLogic.find(back, "m1")!!.options[0].run!!.actions)
+        assertEquals(result, MessageLogic.find(back, "r1")!!.result)
+        val bad = MsgOption.fromAny(mapOf("label" to "Go", "action_plan" to mapOf("actions" to listOf(mapOf("do" to "teleport")))))
+        assertEquals("Go", bad!!.label)
+        assertNull(bad.run)
+    }
+
     @Test fun timeoutMeansNoActionAndNoLateAnswer() {
         val s = MessageLogic.receive(ThreadStore(), incoming("m1", deadline = 1000))
         val (s2, gone) = MessageLogic.expire(s, 1000)

@@ -3,7 +3,15 @@
 Muse Bridge has only been built and unit tested so far. This checklist is the first real-device
 pass. Work through it in order: later sections assume the earlier ones worked. Tick each box, and
 when something fails, stop and write down what happened (see
-[What to report back](#12-what-to-report-back)) before moving on.
+[What to report back](#18-what-to-report-back)) before moving on.
+
+> **0.2.0 layout change.** The old single dashboard is now three screens with a bottom rail:
+> **Tasks** (slim home), **Library** (storyboards, recordings, packages, tools) and **Settings**
+> (language, channels, setup checklist, daemon connection, safety, recording opt-ins, ADB/backup/
+> allowlist, log). Where sections 0–12 say "dashboard", look in **Settings** for setup, connection
+> and safety items, and in **Library → Tools** for feature buttons (Layout viewer, Teach, Sandbox,
+> Affirmation test, Chat, Messages). The session dock is replaced by the **edge handle** (section 14).
+> Sections 13–17 cover what is new in 0.2.0. None of it has been run on a device yet.
 
 Use a test app you own or a harmless app (Settings, a calculator, a notes app) as the target.
 Do **not** point automation at banking, payment, messaging or account apps during this pass.
@@ -177,13 +185,86 @@ Use only your own test app with dummy data on screen. Delete the saved images af
 - [ ] After the emergency stop, confirm nothing is still running: no AUTO RUN panel, no floating buttons, the daemon shows the phone disconnected.
 - [ ] After the emergency stop the dashboard shows **Daemon screenshots off**. Re-enable accessibility, start the bridge, turn the toggle on again and send `resume` from the daemon: `screenshot` must still be refused, with `kill_switch` (or `paused`). Only **Resume automation** on the phone clears it.
 
-## 13. What to report back
+## 13. Home, Library and Settings (0.2.0)
+
+- [ ] The app opens on **Tasks** with the dark theme and no crash. The bottom rail switches between Tasks, Library and Settings without stacking duplicate screens (Back from Settings leaves the app or returns once, not through a long history).
+- [ ] With accessibility **off**, Tasks shows one blocker card naming the problem, and the primary button says *Fix setup* and opens the right system screen. Nothing else on the page asks for attention.
+- [ ] With everything set up and nothing recorded yet, the primary button says *Record your first task*.
+- [ ] The eight doors (Record screen, Make steps, Teach Muse, Try without tapping, Run, Messages, Library, Settings) each open the expected screen.
+- [ ] With a daemon configured, the Muse strip shows connected/not connected and unread/queued counts. Stop the daemon: within a few seconds it changes to *Muse not connected*, and the buttons do not jump or swap while you are touching the screen.
+- [ ] Settings: language toggle, setup checklist, daemon fields, **Start bridge**/**Stop**, pause, *Allow daemon screenshots*, **■ EMERGENCY STOP** and the recording opt-ins are all there and work as in sections 2, 3, 11 and 12.
+- [ ] Library: Storyboards, Recordings, Packages and Share open, and each tool button opens its screen.
+- [ ] Switch to **Bahasa Indonesia** and repeat a quick pass over Tasks, Library, Settings, the edge handle rail, Compose and the recording screens. Note any English text or cut-off label.
+
+## 14. Edge handle (replaces the session dock)
+
+Allowlist your test app first. Start a session (for example *Run* on a task from Tasks, or *Record*).
+
+- [ ] A small tab appears on the **right** edge over the test app. It is never shown over Muse Bridge's own screens or over the notification shade / system UI.
+- [ ] Drag the tab up/down and across: on release it snaps to the nearest edge (left or right) and stays inside the screen (not under the status bar or the gesture area). Force-stop and reopen: the side and height are remembered.
+- [ ] Tap the tab: the rail opens beside it. Tap outside the rail: it collapses, and that same outside tap on the tab does **not** reopen it.
+- [ ] Long-press the tab (about half a second): the short escape menu appears (*Pause automation* or *Resume automation*, *Hide 5 min*, *Finish*), with no options or tools.
+- [ ] Open the keyboard in the test app (tap a text field): the handle moves above the keyboard, a tap does not open the rail while the keyboard is up, and the keyboard **always receives the typing**. The handle never takes keyboard focus.
+- [ ] Switch to a **non-allowlisted** app: the handle is dimmed, and the rail says *… is not allowed: nothing is read or tapped here*. It offers only *Allow this app* (plus pause/stop if recording), Messages, Hide 5 min and Finish. *Allow this app* adds the app only after your tap.
+- [ ] Pull down the notification shade and close it: the handle comes back over the test app within about 2 seconds.
+- [ ] The notification *Muse Bridge is with you* shows **Show handle**, **Hide 5 min**, **Finish** and **Emergency stop**, and each works. *Hide 5 min* hides the handle, and it returns by itself after 5 minutes (or straight away via **Show handle**).
+- [ ] *Finish* ends the session: the handle and its notification disappear.
+- [ ] Turn accessibility off and on again (or let HyperOS/MIUI kill it): after reconnecting there is exactly **one** handle, not two. Repeat it several times within two minutes: the tab switches to the *unstable* glyph, and the Settings log says the system may be killing the service.
+- [ ] **Emergency stop** (notification or Settings) removes the handle and the rail at once and stops any recording.
+
+## 15. Messages and Compose
+
+- [ ] Rail → **Messages** opens the *Compose* screen as a normal app screen (not an overlay). Typing works with the normal keyboard; **Send** queues the message, and the daemon console prints it (`inbox` shows it).
+- [ ] **Close** (or Back) returns to the test app, and the edge handle is back over it.
+- [ ] With the daemon stopped, send a message: it stays *queued on this phone*. Start the daemon: it is delivered, and `ack <id>` marks it read.
+- [ ] From the daemon: `msg "Which profile?" --type choice --options "Work,Home"`. The handle shows a badge. The rail shows the question with *answer only* choices. Tapping one sends the reply (`msg --wait` prints it). No overlay steals focus from the app.
+
+## 16. Ready options (affirmation-first)
+
+Use the system Settings app or your own test app (allowlisted), for example with package
+`com.example.settings` replaced by the real package of your test app. Note the actual package
+you used in your report only if it is a public system app.
+
+- [ ] Open the test app on a screen that shows a known label (say *Network*). From the daemon:
+  `options "Open Wi-Fi?" --option "Open=taptext:Wi-Fi" --options "Not now" --screen-package <test app package> --screen-text Network --wait`.
+  The handle badge appears, the rail shows the option with a countdown bar, and tapping **Open** runs the tap on the phone at once. `--wait` prints the reply with `result.status: executed`.
+- [ ] Repeat, but switch to another screen of the same app (where *Network* is not visible) before tapping **Open**: **nothing is tapped**, the card says the screen changed, and the option stays until it expires. Go back to the right screen and tap again: now it runs.
+- [ ] Repeat in a different app: the option is not shown there at all.
+- [ ] Repeat and let it time out (`--timeout 20`): nothing runs, and `--wait` exits with code 3 (no action).
+- [ ] Repeat and press **Not now** / **Remove**: nothing runs.
+- [ ] Risky option: add `--risk risky`. A quick tap on the choice does **nothing**; press and hold it (about 0.6 s) and it runs.
+- [ ] Pause automation (Settings or `pause`), then tap an executable option: nothing runs, and the card says automation is paused. Resume and tap again: it runs.
+- [ ] Without `--screen-package`, the daemon refuses the `options` command with an error. With four choices it refuses too.
+- [ ] Old-style affirm from the console: `affirm "Open settings?" "Open=taptext:Settings" "Skip=none" --timeout 15000` now appears as a ready option behind the handle badge, not as a centred overlay. With accessibility off it falls back to the overlay.
+- [ ] Emergency stop while an option is offered: it disappears, and the daemon gets no `executed` result.
+
+## 17. Timeline recording (bounded slice)
+
+Keep the test app free of personal data. Use a login form with a **dummy** password for the privacy checks.
+
+- [ ] Library → **Recordings** (or the *Record screen* door): the recorder panel shows the limits (2000 events, 120 keyframes, 10 minutes, kept 7 days) and *Keyframes on this phone* is **Off** by default.
+- [ ] **Start recording**: the app moves to the background. Use the allowlisted test app for about a minute: open screens, tap labels, scroll, type a dummy value into a field.
+- [ ] The handle shows the recording glyph. The rail offers **Pause recording** / **Stop recording**, and the notification says passwords and typed text are never recorded.
+- [ ] Switch to a non-allowlisted app and back: the review later shows a **gap** there, with no events from that app.
+- [ ] Type a dummy password into a password field: the review shows no password event at all, and normal text fields show only *field edited (content not recorded)*.
+- [ ] **Stop recording**, then open the recording → **Review**: events are grouped by app with plausible labels (screen names, tapped texts, scroll directions).
+- [ ] With *Keyframes on this phone* **On**, record again: a few keyframes are kept (not one per event), and none while the password field is on screen.
+- [ ] Select a range (tap a start row and an end row) → **Make task**: a storyboard appears in Library → Storyboards, and *Try without tapping* (sandbox) opens it. Steps without a keyframe are expected for recordings without keyframes.
+- [ ] Select a range containing taps → **Make repeat option**: it appears in Library → *Repeat options*, and in the rail when you are on that app/screen. Tapping it repeats the taps, and only if the screen condition holds.
+- [ ] Select a range → **Send to Muse** with *No images*: the daemon console prints a `timeline_batch` line, and `python3 server/bridge_daemon.py timeline` lists it. The outbox shows it as *stored* only after that.
+- [ ] Send the same range again: the daemon answers `duplicate`, and only one file exists in `~/.muse-bridge/timeline/`.
+- [ ] Stop the daemon, send a range (it stays *queued*), start the daemon: it is sent and stored on reconnect.
+- [ ] Send with *Include images* (only offered when the recording has keyframes): `timeline <batch>` lists `frame_files`, and the JPEGs under `timeline/frames/` show only the test app.
+- [ ] Turn accessibility off while recording: the recording stops with a reason. Emergency stop while recording does the same.
+- [ ] Delete a recording: its events and keyframes disappear from the phone, while daemon copies are untouched.
+
+## 18. What to report back
 
 For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.1.0) and the git commit you built from.
+- **Build:** app version (0.2.0) and the git commit you built from.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
 - **Screenshots:** only of the test app, with no personal data on screen.

@@ -45,13 +45,33 @@ enum class MsgStatus(val wire: String, val rank: Int) {
     companion object { fun fromWire(s: String?) = entries.firstOrNull { it.wire == s } ?: QUEUED_LOCALLY }
 }
 
-/** A quick-choice option; [plan] is the label of an action plan Muse prepared in advance (no new inference). */
-data class MsgOption(val label: String, val plan: String? = null) {
-    fun toMap(): Map<String, Any?> = linkedMapOf("label" to label, "plan" to plan)
+/**
+ * A quick-choice option. [plan] is the label of a plan Muse prepared in advance (older protocol,
+ * label only). [run] is the executable plan itself (extension, backwards compatible): tapping the
+ * option runs it locally at once, with no new inference. [risk] decides whether a hold is needed.
+ */
+data class MsgOption(val label: String, val plan: String? = null, val run: ActionPlan? = null, val risk: String? = null) {
+    fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>("label" to label, "plan" to plan).also { m ->
+        if (run != null) m["action_plan"] = run.toJson()
+        if (risk != null) m["risk"] = risk
+    }
+
     companion object {
-        fun fromAny(a: Any?): MsgOption? = when (a) {
+        /**
+         * Accepts "label", {"label","plan":"name"}, {"label","plan":{...plan...}} or
+         * {"label","action_plan":{...}}. [strict] (wire input) rejects an invalid plan with an
+         * exception; non-strict (local storage) drops just the plan so old data never breaks.
+         */
+        fun fromAny(a: Any?, strict: Boolean = false, nowMs: Long = 0): MsgOption? = when (a) {
             is String -> a.takeIf { it.isNotBlank() }?.let { MsgOption(it) }
-            is Map<*, *> -> asObj(a)?.let { o -> o.str("label").takeIf { it.isNotBlank() }?.let { MsgOption(it, o.strOrNull("plan")) } }
+            is Map<*, *> -> asObj(a)?.let { o ->
+                val label = o.str("label").takeIf { it.isNotBlank() } ?: return@let null
+                val planObj = o.obj("action_plan") ?: o.obj("plan")
+                val run = planObj?.let { p ->
+                    if (strict) ActionPlan.fromJson(p, nowMs) else runCatching { ActionPlan.fromJson(p, nowMs) }.getOrNull()
+                }
+                MsgOption(label, o["plan"] as? String, run, o.strOrNull("risk")?.let { OptionLogic.normRisk(it) })
+            }
             else -> null
         }
     }
@@ -83,14 +103,19 @@ data class ThreadMsg(
     /** Incoming: the user has seen it in the panel (drives the unread badge). */
     val seen: Boolean = false,
     /** Outgoing reply: chosen option index (quick choice / affirmation). */
-    val choice: Int? = null
+    val choice: Int? = null,
+    /** Incoming: screen condition for executable options. */
+    val screen: ScreenCondition = ScreenCondition(),
+    /** Outgoing reply: what happened locally ({status, detail, executed}); null for plain answers. */
+    val result: Map<String, Any?>? = null
 ) {
     val waiting: Boolean get() = dir == MsgDir.TO_USER && type.needsReply && !status.terminal
 
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "id" to id, "thread" to threadId, "dir" to dir.wire, "type" to type.wire, "text" to text,
         "options" to options.map { it.toMap() }, "urgent" to urgent, "created_at" to createdAt, "status" to status.wire,
-        "reply_to" to replyToId, "context" to context.toMap(), "deadline" to deadline, "seen" to seen, "choice" to choice
+        "reply_to" to replyToId, "context" to context.toMap(), "deadline" to deadline, "seen" to seen, "choice" to choice,
+        "screen" to screen.toMap(), "result" to result
     )
 
     companion object {
@@ -100,7 +125,8 @@ data class ThreadMsg(
             options = o.list("options").mapNotNull { MsgOption.fromAny(it) }, urgent = o.bool("urgent", false),
             createdAt = o.long("created_at", 0), status = MsgStatus.fromWire(o.strOrNull("status")),
             replyToId = o.strOrNull("reply_to"), context = MsgContext.fromMap(o.obj("context")),
-            deadline = (o["deadline"] as? Number)?.toLong(), seen = o.bool("seen", false), choice = o.intOrNull("choice")
+            deadline = (o["deadline"] as? Number)?.toLong(), seen = o.bool("seen", false), choice = o.intOrNull("choice"),
+            screen = ScreenCondition.fromMap(o.obj("screen")), result = o.obj("result")
         )
     }
 }
@@ -140,7 +166,8 @@ object MessageLogic {
      * locally) or null when the question is unknown, already answered, timed out, or the choice is
      * invalid: an expired question can never be answered into an action.
      */
-    fun reply(s: ThreadStore, toId: String, text: String, choice: Int?, now: Long, ctx: MsgContext, newId: String): Pair<ThreadStore, ThreadMsg?> {
+    fun reply(s: ThreadStore, toId: String, text: String, choice: Int?, now: Long, ctx: MsgContext, newId: String,
+              result: Map<String, Any?>? = null): Pair<ThreadStore, ThreadMsg?> {
         val q = find(s, toId) ?: return s to null
         if (q.dir != MsgDir.TO_USER || q.status.terminal) return s to null
         if (q.deadline != null && now >= q.deadline) return expire(s, now).first to null
@@ -148,7 +175,7 @@ object MessageLogic {
         val body = if (choice != null) q.options[choice].label else text.trim().take(MAX_TEXT)
         if (body.isEmpty()) return s to null
         val r = ThreadMsg(newId, q.threadId, MsgDir.TO_MUSE, q.type, body, createdAt = now, status = MsgStatus.QUEUED_LOCALLY,
-            replyToId = q.id, context = ctx, choice = choice)
+            replyToId = q.id, context = ctx, choice = choice, result = result)
         return s.update(q.id) { it.copy(status = MsgStatus.REPLIED, seen = true) }.put(r) to r
     }
 
@@ -206,8 +233,11 @@ object MessageLogic {
             if (m.choice != null) {
                 base["choice"] = m.choice
                 base["choice_label"] = m.text
-                base["plan"] = q?.options?.getOrNull(m.choice)?.plan
+                val opt = q?.options?.getOrNull(m.choice)
+                base["plan"] = opt?.plan ?: opt?.run?.id
             }
+            // Local execution outcome of an executable option (executed / failed / screen_changed …).
+            if (m.result != null) base["result"] = m.result
             "msg_reply" to base
         } else {
             base["id"] = m.id

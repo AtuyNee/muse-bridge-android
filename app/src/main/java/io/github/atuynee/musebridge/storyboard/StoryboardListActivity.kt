@@ -65,7 +65,7 @@ class StoryboardListActivity : Activity() {
     private fun card(g: StoryboardGraph): LinearLayout {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Flat.box(this@StoryboardListActivity, Flat.WHITE, Flat.INK, 1)
+            background = Flat.box(this@StoryboardListActivity, Flat.SURFACE, Flat.LINE, 1)
             val p = Flat.dp(this@StoryboardListActivity, 8)
             setPadding(p, p, p, p)
             layoutParams = Flat.blockParams(this@StoryboardListActivity, 8)

@@ -65,6 +65,28 @@ class ProtocolTest {
     }
 
     @Test
+    fun executableOptionsRoundTripAndStayBackwardsCompatible() {
+        val plan = ActionPlan("p2", listOf(Action.TapText("Next"), Action.WaitFor(WaitCondition.TextVisible("Done"), 2000)), 30_000)
+        val send = Msg.MsgSend("m1", "t1", "affirmation", "Open the next item?",
+            listOf(MsgOption("Next", "next_item", plan, "normal"), MsgOption("Not now")), urgent = true, timeoutS = 20,
+            screen = ScreenCondition("com.example.notes", "Inbox"))
+        assertEquals(send, Protocol.decode(Protocol.encode(send), nowMs = 0))
+        assertEquals(Msg.TimelineAck("rec_1_200"), Protocol.decode(Protocol.encode(Msg.TimelineAck("rec_1_200"))))
+        val aff = Msg.Affirm("a1", "Pay?", listOf(AffirmOption("Pay", plan, "payment")), 9000, ScreenCondition("com.example.shop"))
+        assertEquals(aff, Protocol.decode(Protocol.encode(aff), nowMs = 0))
+
+        // older daemons: labels only / plan as a label string / no screen
+        val old = Protocol.decode("""{"type":"msg_send","id":"m2","msg_type":"choice","text":"Level?","options":["3",{"label":"4","plan":"plan_4"}]}""") as Msg.MsgSend
+        assertEquals(listOf(MsgOption("3"), MsgOption("4", "plan_4")), old.options)
+        assertTrue(old.screen.isEmpty)
+        // Muse may also put the plan object under "plan"
+        val inline = Protocol.decode("""{"type":"msg_send","id":"m3","msg_type":"affirmation","text":"Go?","options":[{"label":"Go","plan":{"id":"x","actions":[{"do":"back"}]}}]}""", nowMs = 5) as Msg.MsgSend
+        assertEquals(listOf<Action>(Action.Back), inline.options[0].run!!.actions)
+        assertEquals(5L, inline.options[0].run!!.receivedAtMs)
+        assertNull(inline.options[0].plan)
+    }
+
+    @Test
     fun rejectsBadMessages() {
         val bad = listOf(
             "not json",
@@ -75,7 +97,10 @@ class ProtocolTest {
             """{"type":"challenge","nonce":""}""",
             """{"type":"install_package","id":"i"}""",
             """{"type":"run_mode","id":"r"}""",
-            """{"type":"action","plan":{"actions":[{"do":"launch_app","package":"not a package"}]}}"""
+            """{"type":"action","plan":{"actions":[{"do":"launch_app","package":"not a package"}]}}""",
+            // an executable option with an invalid plan rejects the whole message
+            """{"type":"msg_send","id":"m","text":"q","options":[{"label":"Go","action_plan":{"actions":[{"do":"tap","x":9,"y":0}]}}]}""",
+            """{"type":"timeline_ack","batch":""}"""
         )
         for (b in bad) {
             try {

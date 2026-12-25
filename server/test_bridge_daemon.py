@@ -611,5 +611,141 @@ class MessageChannelTests(unittest.TestCase):
         self.assertEqual([o["text"] for o in q.outbox], ["hi"])
         self.assertEqual(q.acks, ["u1"])
 
+
+class ReadyOptionTests(unittest.TestCase):
+    """Affirmation-first: executable options with a screen condition (synthetic package names only)."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp(prefix="mbo")
+
+    def test_option_spec(self):
+        o = bd.parse_option_spec("Open settings=taptext:Settings;wait:text:Wi-Fi,4000", "normal")
+        self.assertEqual(o["label"], "Open settings")
+        self.assertEqual(o["risk"], "normal")
+        self.assertEqual([a["do"] for a in o["action_plan"]["actions"]], ["tap_text", "wait"])
+        self.assertEqual(o["action_plan"]["ttl_ms"], bd.OPTION_PLAN_TTL_MS)
+        self.assertEqual(bd.parse_option_spec("Later"), {"label": "Later"})
+        for bad in ("=back", "X=bogus:1"):
+            with self.assertRaises(ValueError):
+                bd.parse_option_spec(bad)
+        with self.assertRaises(ValueError):
+            bd.parse_option_spec("X=back", "dangerous")
+
+    def test_executable_message_needs_screen_and_at_most_three(self):
+        opt = bd.parse_option_spec("Back=back")
+        screen = bd.screen_condition("com.example.notes", "Draft")
+        m = bd.msg_send_msg("Leave the editor?", "choice", [opt, "Not now"], screen=screen)
+        self.assertEqual(m["screen"], {"package": "com.example.notes", "text": "Draft"})
+        self.assertEqual(m["options"][0]["action_plan"]["actions"][0]["do"], "back")
+        self.assertEqual(m["options"][1], {"label": "Not now"})
+        with self.assertRaises(ValueError):
+            bd.msg_send_msg("x", "choice", [opt])  # no screen condition
+        with self.assertRaises(ValueError):
+            bd.msg_send_msg("x", "choice", [opt, "a", "b", "c"], screen=screen)
+        self.assertIsNone(bd.screen_condition("  ", ""))
+        # answer-only messages are unchanged (backwards compatible)
+        self.assertNotIn("screen", bd.msg_send_msg("hi"))
+
+    def test_affirm_risk_and_screen(self):
+        p = bd.plan([bd.back()])
+        m = bd.affirm_msg("Pay?", [("Pay", p, "payment"), ("No", None)], 20_000,
+                          screen=bd.screen_condition("com.example.shop"))
+        self.assertEqual(m["options"][0]["risk"], "payment")
+        self.assertNotIn("risk", m["options"][1])
+        self.assertEqual(m["screen"]["package"], "com.example.shop")
+        with self.assertRaises(ValueError):
+            bd.affirm_msg("q", [("x", p, "yolo")])
+
+    def test_cli_options_offline(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bd.main(["options", "Open it?", "--option", "Open=taptext:Open", "--screen-package", "com.example.app",
+                          "--state-dir", self.dir])
+            self.assertEqual(rc, bd.EXIT_OFFLINE)
+            # executable option without a screen condition is refused before anything is queued
+            self.assertEqual(bd.main(["msg", "x", "--option", "Go=back", "--state-dir", self.dir]), 2)
+        q = bd.MessageQueue(os.path.join(self.dir, "messages.json"))
+        self.assertEqual(len(q.outbox), 1)
+        sent = q.outbox[0]
+        self.assertEqual(sent["msg_type"], "quick_choice")
+        self.assertEqual(sent["screen"]["package"], "com.example.app")
+        self.assertEqual(sent["options"][0]["action_plan"]["actions"][0], {"do": "tap_text", "text": "Open"})
+
+
+class TimelineTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp(prefix="mbt")
+        self.path = os.path.join(self.dir, "messages.json")
+
+    @staticmethod
+    def batch(bid="rec_a_1_3", frames=None):
+        b = {"batch": bid, "recording": "rec_a", "name": "Recording 1", "from": 1, "to": 3, "include_frames": bool(frames),
+             "events": [{"seq": 1, "t": 1, "pkg": "com.example.app", "kind": "window", "summary": "screen"},
+                        {"seq": 2, "t": 2, "pkg": "com.example.app", "kind": "click", "text": "Next", "summary": "tap Next"},
+                        {"seq": 3, "t": 3, "pkg": "", "kind": "gap", "summary": "gap"}]}
+        if frames:
+            b["frames"] = frames
+        return b
+
+    def test_store_dedupes_and_decodes_frames(self):
+        import base64
+        st = bd.TimelineStore(os.path.join(self.dir, "timeline"))
+        frames = [{"seq": 2, "format": "jpeg", "data_b64": base64.b64encode(b"\xff\xd8fake").decode()},
+                  {"seq": 3, "format": "jpeg", "data_b64": "!!not base64!!"}]
+        self.assertEqual(st.add(self.batch(frames=frames), now=10), "stored")
+        self.assertEqual(st.add(self.batch(frames=frames), now=11), "duplicate")
+        got = st.get("rec_a_1_3")
+        self.assertNotIn("frames", got)  # base64 is not kept in the JSON
+        self.assertEqual(len(got["frame_files"]), 1)
+        with open(os.path.join(st.root, got["frame_files"][0]["file"]), "rb") as fh:
+            self.assertEqual(fh.read(), b"\xff\xd8fake")
+        idx = st.index()
+        self.assertEqual([(b["batch"], b["events"], b["frames"]) for b in idx], [("rec_a_1_3", 3, 1)])
+        with self.assertRaises(ValueError):
+            st.add({"batch": "", "events": []})
+        with self.assertRaises(ValueError):
+            st.add({"batch": "x"})
+
+    def test_batch_acked_only_after_store_and_cli(self):
+        import contextlib
+        import io
+        daemon = bd.BridgeDaemon("127.0.0.1", 0, TOKEN, ping_interval=60)
+        hub = bd.MessageHub(daemon, bd.MessageQueue(self.path))
+        daemon.on_message = hub.handle
+        daemon.start()
+        ctl = bd.ControlServer(os.path.join(self.dir, "control.sock"), hub).start()
+        try:
+            phone = FakePhone(daemon.port)
+            phone.send({"type": "event", "kind": "timeline_batch", "data": self.batch()})
+            self.assertEqual(phone.recv_type("timeline_ack"), {"type": "timeline_ack", "batch": "rec_a_1_3", "status": "stored"})
+            # resend after a reconnect: acked again (duplicate), stored once
+            phone.send({"type": "event", "kind": "timeline_batch", "data": self.batch()})
+            self.assertEqual(phone.recv_type("timeline_ack")["status"], "duplicate")
+            # malformed batch: no ack (the phone keeps it queued) — the next ack is for the next good batch
+            phone.send({"type": "event", "kind": "timeline_batch", "data": {"batch": "bad"}})
+            phone.send({"type": "event", "kind": "timeline_batch", "data": self.batch("rec_b_1_3")})
+            self.assertEqual(phone.recv_type("timeline_ack")["batch"], "rec_b_1_3")
+            out = bd.control_request(self.dir, {"op": "timeline"})
+            self.assertEqual([b["batch"] for b in out["batches"]], ["rec_a_1_3", "rec_b_1_3"])
+            one = bd.control_request(self.dir, {"op": "timeline", "batch": "rec_a_1_3"})
+            self.assertEqual(one["batch"]["events"][1]["text"], "Next")
+            self.assertEqual(bd.control_request(self.dir, {"op": "status"})["timeline_batches"], 2)
+            phone.close()
+        finally:
+            ctl.stop()
+            daemon.stop()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):  # offline: reads the stored files directly
+            self.assertEqual(bd.main(["timeline", "--state-dir", self.dir]), 0)
+            self.assertEqual(bd.main(["timeline", "nope", "--state-dir", self.dir]), 2)
+        first = json.loads(buf.getvalue().splitlines()[0])
+        self.assertEqual(first["daemon"], "not running")
+        self.assertEqual(first["batches"][0]["batch"], "rec_a_1_3")
+
+
 if __name__ == "__main__":
     unittest.main()

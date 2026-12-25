@@ -7,10 +7,41 @@ another machine to your phone. Phone-control sessions get faster and cheaper bec
 phone sends compact structured data instead of screenshots, and you can confirm actions with
 a single tap.
 
-> **Status: MVP.** The code compiles and the engine + daemon tests pass, but it has **not been
-> verified on a real device yet**. Expect rough edges. See "Not yet" below.
+> **Status: MVP + redesign checkpoint 0.2.0.** CI builds the debug APK and runs the engine and
+> daemon unit tests. Nothing here has been **verified on a real device yet**. Expect rough
+> edges. See "Not yet" below.
 
 *Screenshots: placeholder. They will be added once the app has been run on a device.*
+
+## Redesign checkpoint 0.2.0 (what changed)
+
+- **Lone Trail look**: dark charcoal surfaces, bone text, one orange accent, 1dp lines and 1–2dp corners. Motifs: rail, ring, ticket plate, perforation and stub. Mono type is used only for small uppercase labels. Overlays use a near-opaque charcoal surface with a light edge, so they stay readable over both light and dark apps. Only the design language is used; no third-party art or assets.
+- **Slim task home** (`MainActivity`): one readiness word, at most one setup blocker with its fix button, the current work, exactly one primary action, task doors (Record screen, Make steps, Teach Muse, Try without tapping, Run, Messages, Library, Settings) and recent tasks with **Run / Review**. The bottom rail is **01 Tasks · 02 Library · 03 Settings**.
+  - **Settings** holds language, the daemon connection, safety, recording opt-ins, the setup checklist, live channel status (re-read every 2 s while the screen is visible, so it is never stale), ADB and Backup.
+  - **Library** holds storyboards, recordings, packages, share, local repeat options and every older tool (layout viewer, allowlist, chat, affirmation test). Nothing was removed; it was only moved off the home screen.
+- **Edge handle** replaces the full-width session dock.
+  - A 40×72dp tab sits on the right edge by default. Drag it to move it; it snaps to the nearest side and stays clear of the bottom gesture area and of the keyboard.
+  - It shows a glyph (ready / options / recording / paused / not allowed / unstable) and a badge. New items only pulse the tab; nothing ever opens by itself.
+  - **Tap** opens a compact rail: up to 3 ready options, then context actions. **Hide 5 min** and **Finish** are always there. **Long-press** opens a short escape menu (pause/resume, Hide, Finish). The rail collapses after an action or 6–12 s idle.
+  - The handle follows the app in front. In an allowed app it offers actions. In an app that is not allowed it is dimmed and offers **Allow this app**, plus pause/stop if a recording is running. Over Muse Bridge itself and over system UI it is hidden.
+  - An ongoing notification gives the same escape path from the system: Show / Hide 5 min / Finish / Emergency stop.
+  - Overlay windows are **never focusable** and never contain a text field (`OverlayPolicyTest` checks the sources). Typing a message now happens in **ComposeActivity**, a normal screen in its own task, so closing it returns to the app you were in.
+  - An accessibility reconnect always builds a fresh, collapsed handle, so a reconnect never leaves a duplicate. After Mark/Save, compose or resume, the app retries showing the handle three times (0.25 / 0.9 / 2.2 s) and writes to the log if it still is not shown.
+- **Affirmation-first ready options**: Muse can send a question whose choices carry **precomputed action plans**, a risk level, an expiry and a **screen condition** (app package + a visible text).
+  - One tap on the phone re-checks expiry, emergency stop, pause, accessibility, the allowlist and the screen condition, then runs the plan locally, with no new Muse inference. The plan stops at the first failed step. A timeout or "Not now" means nothing runs. Risky, account and payment choices need press-and-hold.
+  - The result (`executed` / `failed` / `blocked` / …) goes back to Muse with the reply.
+  - The old `affirm` command now appears as a ready option on the handle (badge only). The overlay panel stays as the fallback when accessibility is off, and stays the explicit approval for daemon installs and runs.
+- **Timeline recording** (a real but bounded vertical slice): start / pause / resume / stop from the Timeline screen or the handle.
+  - Only allowlisted apps are recorded. Muse Bridge itself, system UI and the keyboard are dropped; other apps and pauses become **gaps**.
+  - It records taps (with the visible label and bounds), merged scrolls, screen changes and a note that a field was filled. It never records a password or any typed text.
+  - Layout snapshots are debounced (500 ms) and deduplicated.
+  - Optional **keyframes** are off by default: at most one per 1.5 s, deduplicated by perceptual hash, 120 per recording, stored app-private, and never taken while a password field is on screen.
+  - Each recording stops by itself after 10 minutes or 2000 events, and is deleted after 7 days.
+  - In **review** you can select a range and then:
+    - **Make task**: a storyboard where only taps that had visible text and bounds can act, gated on that text being visible; everything else becomes a *never tap* placeholder.
+    - **Make repeat option**: a local ready option shown when the recorded start screen is back.
+    - **Send to Muse**: a persistent outbox. A batch counts as delivered only when the daemon acks that it stored it. Frames are sent only with a separate opt-in.
+- **When Muse uses tokens**: only when the Muse process reads something you sent (a message, a recording batch) and when it answers. Recording, review, conversion, the queue, ready options, matching and local runs all happen on the phone and use none.
 
 ## Channels
 
@@ -20,7 +51,7 @@ a single tap.
 | **Storyboard vision** | For canvas, game, cloud-stream or video screens with an empty layout tree. You mark keyframes with a freeform polygon (stored as crop + mask + normalized coordinates, plus an instruction and a confidence threshold), and they are matched against live frames. |
 | **ADB fallback** | A guide for Wireless debugging. An external ADB daemon on the agent machine stays the recovery path. The app itself never runs ADB. |
 
-## Features (each one has a labelled button on the dashboard)
+## Features (reachable from Tasks, Library or Settings)
 
 - **Layout viewer**: capture the layout tree of any app (via a floating button) and see exactly what the daemon would receive. You can copy it, or send it to the daemon by hand.
 - **Storyboards**: capture a screen (Android 11+) or import a screenshot image, draw a freeform polygon, then choose an instruction (*tap center / wait until appears / wait until gone / never tap / press Back / ask user*), a risk tier, a threshold and the expected text. You can list and delete storyboards.
@@ -105,10 +136,35 @@ python3 server/bridge_daemon.py gen-token                     # prints a random 
 python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token change-me
 ```
 
-**Session messages:** the session dock has a two-way message panel (phone ↔ daemon ↔ Muse process; no browser). Daemon CLI: `bridge_daemon.py msg "…" [--type question|data|choice] [--options a,b] [--wait]`, `inbox [--wait N]`, `ack <id>`. Local queueing, delivery, capture, matching and runs use no Muse tokens; only Muse reading or answering a message uses the Muse account limit. See docs/PROTOCOL.md §9.
+**Session messages:** messages are two-way (phone ↔ daemon ↔ Muse process; no browser). On the phone they appear as a badge on the edge handle and are answered in the Messages screen.
+
+Daemon CLI:
+
+- `bridge_daemon.py msg "…" [--type question|data|choice] [--options a,b] [--wait]`
+- `inbox [--wait N]`
+- `ack <id>`
+
+Local queueing, delivery, capture, matching and runs use no Muse tokens. Only Muse reading or answering a message uses the Muse account limit. See docs/PROTOCOL.md §9.
+
+**Ready options (affirmation-first):**
+
+```sh
+python3 server/bridge_daemon.py options "Open the Wi-Fi page?" \
+  --option "Open=taptext:Settings;wait:text:Wi-Fi,4000;taptext:Wi-Fi" --option "Not now" \
+  --screen-package com.example.settings --screen-text Settings --timeout 120 --wait
+```
+
+`--option LABEL=PLANSPEC` can be repeated, up to 3 choices. Executable options require `--screen-package`. `--risk risky|account|payment` makes the phone ask for press-and-hold. With `--wait`, the reply includes the local run `result`.
+
+**Recording batches:**
+
+- `bridge_daemon.py timeline` lists the batches the phone sent.
+- `timeline <batch>` prints one batch.
+
+Batches are stored under `<state-dir>/timeline/` (mode 600), deduplicated by batch id. The command also works while `serve` is not running. See docs/PROTOCOL.md §9–§10.
 
 
-On the phone, enter the host, port and token on the dashboard, then press **Start bridge**.
+On the phone, enter the host, port and token in **Settings**, then press **Start bridge**.
 Ways to reach the daemon:
 
 - **USB / Wireless debugging:** run `adb reverse tcp:8765 tcp:8765` and use host `127.0.0.1` on the phone.
@@ -148,7 +204,7 @@ You can also use the `BridgeDaemon` class from Python: `start()`, `send()`, `req
 | Accessibility service (user-enabled) | Read the layout of allowlisted apps, perform gestures, take screenshots (Android 11+), draw overlays without extra permission |
 | `INTERNET` | TCP connection to your daemon |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Keep the bridge connection alive while you use other apps |
-| `POST_NOTIFICATIONS` | The "bridge running" notification with a STOP button |
+| `POST_NOTIFICATIONS` | The "bridge running" notification with a STOP button, and the edge-handle notification (Show / Hide / Finish / Emergency stop) |
 | `SYSTEM_ALERT_WINDOW` | Affirmation overlay fallback when the accessibility service is off |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Opt-in system dialog so the bridge is not killed in background |
 | `VIBRATE` | Short tick when an affirmation appears (optional) |
@@ -164,13 +220,26 @@ The app does not request SMS, contacts, location, camera or microphone.
 - **Daemon screenshots are opt-in:** off by default, switched on only by you on the dashboard, switched off again by the emergency stop, and never restored from a backup.
 - **Token auth:** HMAC-SHA256 challenge–response, so the token never crosses the wire. It is stored in app-private storage, encrypted with an Android Keystore key and excluded from Android backup and device transfer. The in-app backup leaves it out unless you opt in with a passphrase.
 - **Expiring plans:** delayed actions are refused instead of being executed late.
-- **Local-first:** storyboards and teach recordings stay on the phone unless you send, share or export something.
+- **Local-first:** storyboards, teach recordings and timeline recordings stay on the phone unless you send, share or export something. Timeline recordings are app-private, excluded from backups and deleted after 7 days. Their keyframes are sent only with a separate opt-in.
+- **No input in overlays:** overlay windows are never focusable and contain no text field, so Back, gestures and the keyboard always belong to the app underneath.
 - **Packages are data, never code:** package JSON and images are read; code-like files are listed and ignored. Every install and every agent-requested run needs your approval.
 - **Synthetic examples only:** every address, token and name in this repository is an example (`192.0.2.10`, `change-me`, `com.example.app`).
 
 ## Not yet
 
 - Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing. The first-device checklist is in [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
+- **Redesign checkpoint 0.2.0 is unverified on devices.** The edge handle's drag, snap and keyboard avoidance, the outside-tap collapse, the notification actions, the dynamic accessibility event types used by recording, and the keyframe capture during recording have only been reasoned about and unit-tested at the policy level.
+  - The handle position and rail sizes may need tuning on small screens and in landscape.
+  - On some ROMs (MIUI/HyperOS) the foreground-app signal can lag, so the handle may briefly appear over the wrong app.
+- **Recording limits**:
+  - Labels come only from accessibility, so games, canvas and video apps record taps without text. These become *never tap* placeholders and are not repeatable.
+  - Scrolls and field edits are noted but never replayed.
+  - A repeat option replays taps by text (`wait until visible → tap text`) and stops at the first missing text.
+  - Keyframes need Android 11+.
+  - Recording is local consent only: the daemon cannot start it.
+- **Ready options**:
+  - The screen condition is an app package plus one visible text, not a full screen match.
+  - Without the accessibility service, `affirm` falls back to the older overlay panel, which does not check the screen condition (the plan's own allowlist, pause and expiry gates still apply).
 - No TLS on the daemon channel (use `adb reverse`, an SSH tunnel or a VPN).
 - **MaaFramework support is an importer plus a basic-node runner subset, not a MaaFramework port.**
   - Supported: TemplateMatch (on a downscaled screenshot), FeatureMatch approximated as template match, DirectHit, and OCR **only as accessibility text**. There is no on-device OCR, so OCR nodes in games/canvas apps will not match.

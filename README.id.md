@@ -7,10 +7,41 @@ berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat 
 karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
 menyetujui aksi dengan satu ketukan.
 
-> **Status: MVP.** Kode sudah bisa dikompilasi dan tes engine + daemon lulus, tetapi **belum
-> diverifikasi di perangkat nyata**. Masih ada bagian yang kasar. Lihat "Belum ada" di bawah.
+> **Status: MVP + checkpoint desain ulang 0.2.0.** CI membangun APK debug dan menjalankan tes unit
+> engine dan daemon. Belum ada yang **diverifikasi di perangkat nyata**. Masih ada bagian yang
+> kasar. Lihat "Belum ada" di bawah.
 
 *Tangkapan layar: placeholder. Akan ditambahkan setelah aplikasi dijalankan di perangkat.*
+
+## Checkpoint desain ulang 0.2.0 (apa yang berubah)
+
+- **Tampilan Lone Trail**: permukaan arang gelap, teks warna tulang, satu aksen oranye, garis 1dp dan sudut 1–2dp. Motifnya: rel, cincin, pelat tiket, perforasi, dan potongan. Huruf mono hanya untuk label kecil berhuruf kapital. Overlay memakai permukaan arang yang hampir pekat dengan tepi terang, jadi tetap terbaca di atas app terang maupun gelap. Hanya bahasa desainnya yang dipakai; tidak ada aset atau gambar pihak ketiga.
+- **Beranda tugas yang ramping** (`MainActivity`): satu kata kesiapan, paling banyak satu penghalang pengaturan beserta tombol perbaikannya, pekerjaan saat ini, tepat satu aksi utama, pintu tugas (Rekam layar, Buat langkah, Ajari Muse, Coba tanpa mengetuk, Jalankan, Pesan, Pustaka, Pengaturan), dan tugas terbaru dengan **Jalankan / Tinjau**. Rel bawahnya **01 Tugas · 02 Pustaka · 03 Pengaturan**.
+  - **Pengaturan** berisi bahasa, koneksi daemon, keamanan, opt-in rekaman, daftar persiapan, status kanal langsung (dibaca ulang tiap 2 dtk selama layar terlihat, jadi tidak pernah basi), ADB, dan Backup.
+  - **Pustaka** berisi storyboard, rekaman, paket, berbagi, opsi ulang lokal, dan semua alat lama (layout viewer, allowlist, chat, uji afirmasi). Tidak ada yang dihapus; semuanya hanya dipindah dari beranda.
+- **Pegangan tepi** menggantikan dock sesi selebar layar.
+  - Tab 40×72dp ada di tepi kanan secara bawaan. Seret untuk memindahkannya; tab menempel ke sisi terdekat dan menjauh dari area gestur bawah serta dari keyboard.
+  - Tab menampilkan simbol (siap / opsi / merekam / dijeda / tidak diizinkan / tidak stabil) dan lencana. Item baru hanya membuat tab berdenyut; tidak ada yang terbuka sendiri.
+  - **Ketuk** untuk membuka rel ringkas: paling banyak 3 opsi siap, lalu aksi sesuai konteks. **Sembunyikan 5 mnt** dan **Selesai** selalu ada. **Tekan lama** untuk membuka menu darurat singkat (jeda/lanjutkan, Sembunyikan, Selesai). Rel menutup sendiri setelah aksi atau 6–12 dtk tanpa sentuhan.
+  - Pegangan mengikuti app yang sedang di depan. Di app yang diizinkan, pegangan menawarkan aksi. Di app yang tidak diizinkan, pegangan meredup dan menawarkan **Izinkan app ini**, ditambah jeda/berhenti bila rekaman sedang berjalan. Di atas Muse Bridge sendiri dan di atas UI sistem, pegangan disembunyikan.
+  - Notifikasi berkelanjutan memberi jalan keluar yang sama dari sistem: Tampilkan / Sembunyikan 5 mnt / Selesai / Berhenti darurat.
+  - Jendela overlay **tidak pernah bisa difokus** dan tidak pernah berisi kolom teks (`OverlayPolicyTest` memeriksa kode sumbernya). Mengetik pesan sekarang dilakukan di **ComposeActivity**, layar biasa dengan task sendiri, jadi menutupnya mengembalikan Anda ke app sebelumnya.
+  - Saat aksesibilitas tersambung ulang, pegangan selalu dibuat baru dalam keadaan tertutup, jadi tidak pernah ada duplikat. Setelah Tandai/Simpan, menulis pesan, atau melanjutkan, aplikasi mencoba menampilkan pegangan tiga kali (0,25 / 0,9 / 2,2 dtk) dan mencatat ke log bila pegangan tetap tidak muncul.
+- **Opsi siap (afirmasi dulu)**: Muse bisa mengirim pertanyaan yang pilihannya membawa **rencana aksi yang sudah dihitung**, tingkat risiko, batas waktu, dan **kondisi layar** (paket app + satu teks yang terlihat).
+  - Satu ketukan di ponsel memeriksa ulang batas waktu, berhenti darurat, jeda, aksesibilitas, allowlist, dan kondisi layar, lalu menjalankan rencananya secara lokal tanpa inferensi Muse baru. Rencana berhenti di langkah pertama yang gagal. Habis waktu atau "Nanti saja" berarti tidak ada yang berjalan. Pilihan berisiko, akun, dan pembayaran harus ditekan lama.
+  - Hasilnya (`executed` / `failed` / `blocked` / …) dikirim kembali ke Muse bersama balasan.
+  - Perintah `affirm` lama sekarang muncul sebagai opsi siap di pegangan (hanya lencana). Panel overlay tetap ada sebagai cadangan bila aksesibilitas mati, dan tetap menjadi persetujuan eksplisit untuk pemasangan dan run dari daemon.
+- **Rekaman lini waktu** (irisan vertikal yang nyata tetapi terbatas): mulai / jeda / lanjutkan / hentikan dari layar Lini waktu atau dari pegangan.
+  - Hanya app yang diizinkan yang direkam. Muse Bridge sendiri, UI sistem, dan keyboard dibuang; app lain dan masa jeda menjadi **celah**.
+  - Yang direkam: ketukan (dengan label yang terlihat dan batasnya), gulir yang digabung, perubahan layar, dan catatan bahwa sebuah kolom diisi. Kata sandi dan teks yang diketik tidak pernah direkam.
+  - Snapshot layout di-debounce (500 ms) dan dideduplikasi.
+  - **Keyframe** opsional dan mati secara bawaan: paling banyak satu per 1,5 dtk, dideduplikasi dengan hash perseptual, 120 per rekaman, disimpan privat di app, dan tidak pernah diambil saat ada kolom kata sandi di layar.
+  - Setiap rekaman berhenti sendiri setelah 10 menit atau 2000 kejadian, dan dihapus setelah 7 hari.
+  - Di **tinjauan**, Anda bisa memilih rentang lalu:
+    - **Jadikan tugas**: storyboard yang hanya ketukan dengan teks terlihat dan batasnya yang bisa bertindak, dan hanya saat teks itu terlihat; sisanya menjadi placeholder *jangan ketuk*.
+    - **Buat opsi ulang**: opsi siap lokal yang muncul saat layar awal rekaman tampil lagi.
+    - **Kirim ke Muse**: kotak keluar yang persisten. Sebuah batch dianggap sampai hanya setelah daemon mengonfirmasi sudah menyimpannya. Frame hanya dikirim dengan opt-in terpisah.
+- **Kapan Muse memakai token**: hanya saat proses Muse membaca sesuatu yang Anda kirim (pesan, batch rekaman) dan saat menjawab. Rekaman, tinjauan, konversi, antrean, opsi siap, pencocokan, dan run lokal semuanya terjadi di ponsel dan tidak memakai token.
 
 ## Kanal
 
@@ -20,7 +51,7 @@ menyetujui aksi dengan satu ketukan.
 | **Visi storyboard** | Untuk layar kanvas, game, cloud-stream, atau video yang pohon layout-nya kosong. Anda menandai keyframe dengan poligon bebas (disimpan sebagai crop + mask + koordinat ternormalisasi, ditambah instruksi dan ambang keyakinan), lalu keyframe itu dicocokkan dengan frame langsung. |
 | **Cadangan ADB** | Panduan Wireless debugging. Daemon ADB eksternal di mesin agen tetap menjadi jalur pemulihan. Aplikasi ini sendiri tidak pernah menjalankan ADB. |
 
-## Fitur (masing-masing punya tombol berlabel di dasbor)
+## Fitur (bisa dijangkau dari Tugas, Pustaka, atau Pengaturan)
 
 - **Layout viewer**: tangkap pohon layout aplikasi mana pun (lewat tombol melayang) dan lihat persis apa yang akan diterima daemon. Anda bisa menyalinnya, atau mengirimnya ke daemon secara manual.
 - **Storyboards**: tangkap layar (Android 11+) atau impor gambar tangkapan layar, gambar poligon bebas, lalu pilih instruksi (*ketuk tengah / tunggu muncul / tunggu hilang / jangan pernah diketuk / tekan Back / tanya pengguna*), tingkat risiko, ambang, dan teks yang diharapkan. Storyboard bisa dilihat daftarnya dan dihapus.
@@ -106,7 +137,32 @@ python3 server/bridge_daemon.py gen-token                     # mencetak token a
 python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token change-me
 ```
 
-Di ponsel, isi host, port, dan token di dasbor, lalu tekan **Start bridge**. Cara menjangkau
+**Pesan sesi:** pesan berjalan dua arah (ponsel ↔ daemon ↔ proses Muse; tanpa browser). Di ponsel, pesan muncul sebagai lencana di pegangan tepi dan dijawab di layar Pesan.
+
+CLI daemon:
+
+- `bridge_daemon.py msg "…" [--type question|data|choice] [--options a,b] [--wait]`
+- `inbox [--wait N]`
+- `ack <id>`
+
+**Opsi siap (afirmasi dulu):**
+
+```sh
+python3 server/bridge_daemon.py options "Buka halaman Wi-Fi?" \
+  --option "Buka=taptext:Settings;wait:text:Wi-Fi,4000;taptext:Wi-Fi" --option "Nanti saja" \
+  --screen-package com.example.settings --screen-text Settings --timeout 120 --wait
+```
+
+`--option LABEL=PLANSPEC` bisa diulang, paling banyak 3 pilihan. Opsi yang bisa dijalankan wajib memakai `--screen-package`. `--risk risky|account|payment` membuat ponsel meminta tekan lama. Dengan `--wait`, balasannya memuat `result` dari run lokal.
+
+**Batch rekaman:**
+
+- `bridge_daemon.py timeline` menampilkan daftar batch yang dikirim ponsel.
+- `timeline <batch>` mencetak satu batch.
+
+Batch disimpan di `<state-dir>/timeline/` (mode 600) dan dideduplikasi berdasarkan id batch. Perintah ini juga bekerja saat `serve` tidak berjalan. Lihat docs/PROTOCOL.md §9–§10.
+
+Di ponsel, isi host, port, dan token di Pengaturan, lalu tekan **Start bridge**. Cara menjangkau
 daemon:
 
 - **USB / Wireless debugging:** jalankan `adb reverse tcp:8765 tcp:8765` dan gunakan host `127.0.0.1` di ponsel.
@@ -146,7 +202,7 @@ Anda juga bisa memakai kelas `BridgeDaemon` dari Python: `start()`, `send()`, `r
 | Layanan aksesibilitas (diaktifkan pengguna) | Membaca layout aplikasi di allowlist, melakukan gestur, mengambil tangkapan layar (Android 11+), menggambar overlay tanpa izin tambahan |
 | `INTERNET` | Koneksi TCP ke daemon Anda |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Menjaga koneksi bridge tetap hidup saat Anda memakai aplikasi lain |
-| `POST_NOTIFICATIONS` | Notifikasi "bridge berjalan" dengan tombol STOP |
+| `POST_NOTIFICATIONS` | Notifikasi "bridge berjalan" dengan tombol STOP, dan notifikasi pegangan tepi (Tampilkan / Sembunyikan / Selesai / Berhenti darurat) |
 | `SYSTEM_ALERT_WINDOW` | Cadangan overlay afirmasi ketika layanan aksesibilitas mati |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Dialog sistem opsional agar bridge tidak dimatikan di latar belakang |
 | `VIBRATE` | Getaran singkat saat afirmasi muncul (opsional) |
@@ -162,13 +218,26 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 - **Tangkapan layar daemon bersifat opt-in:** mati secara bawaan, hanya Anda yang bisa menyalakannya di dasbor, dimatikan lagi oleh emergency stop, dan tidak pernah dipulihkan dari backup.
 - **Autentikasi token:** challenge–response HMAC-SHA256, sehingga token tidak pernah melintasi jaringan. Token disimpan di penyimpanan privat aplikasi, dienkripsi dengan kunci Android Keystore, dan dikecualikan dari backup Android dan transfer perangkat. Backup di dalam aplikasi tidak menyertakannya kecuali Anda memilihnya dengan passphrase.
 - **Rencana yang kedaluwarsa:** aksi yang tertunda ditolak alih-alih dijalankan terlambat.
-- **Lokal lebih dulu:** storyboard dan rekaman teach tetap di ponsel kecuali Anda mengirim, membagikan, atau mengekspornya.
+- **Lokal lebih dulu:** storyboard, rekaman teach, dan rekaman lini waktu tetap di ponsel kecuali Anda mengirim, membagikan, atau mengekspornya. Rekaman lini waktu bersifat privat di app, tidak ikut backup, dan dihapus setelah 7 hari. Keyframe-nya hanya dikirim dengan opt-in terpisah.
+- **Tanpa input di overlay:** jendela overlay tidak pernah bisa difokus dan tidak berisi kolom teks, jadi Back, gestur, dan keyboard selalu milik app di bawahnya.
 - **Paket adalah data, bukan kode:** JSON dan gambar paket dibaca; file mirip kode dicantumkan lalu diabaikan. Setiap pemasangan dan setiap run yang diminta agen butuh persetujuan Anda.
 - **Hanya contoh sintetis:** semua alamat, token, dan nama di repositori ini adalah contoh (`192.0.2.10`, `change-me`, `com.example.app`).
 
 ## Belum ada
 
 - Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat. Daftar uji perangkat pertama (berbahasa Inggris) ada di [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
+- **Checkpoint desain ulang 0.2.0 belum diverifikasi di perangkat.** Seret, tempel ke tepi, dan menghindari keyboard pada pegangan tepi; menutup rel saat mengetuk di luar; aksi notifikasi; tipe event aksesibilitas dinamis untuk rekaman; dan pengambilan keyframe saat merekam baru dinalar dan dites unit di tingkat kebijakan.
+  - Posisi pegangan dan ukuran rel mungkin perlu disetel di layar kecil dan mode lanskap.
+  - Di beberapa ROM (MIUI/HyperOS), sinyal app di depan bisa terlambat, jadi pegangan bisa sesaat muncul di atas app yang salah.
+- **Batas rekaman**:
+  - Label hanya berasal dari aksesibilitas, jadi app game, kanvas, dan video merekam ketukan tanpa teks. Ketukan itu menjadi placeholder *jangan ketuk* dan tidak bisa diulang.
+  - Gulir dan isian kolom dicatat tetapi tidak pernah diputar ulang.
+  - Opsi ulang memutar ulang ketukan berdasarkan teks (`tunggu sampai terlihat → ketuk teks`) dan berhenti di teks pertama yang tidak ditemukan.
+  - Keyframe butuh Android 11+.
+  - Rekaman hanya dimulai atas persetujuan lokal: daemon tidak bisa memulainya.
+- **Opsi siap**:
+  - Kondisi layarnya berupa paket app ditambah satu teks yang terlihat, bukan pencocokan layar penuh.
+  - Tanpa layanan aksesibilitas, `affirm` kembali memakai panel overlay lama yang tidak memeriksa kondisi layar (gerbang allowlist, jeda, dan batas waktu milik rencana itu tetap berlaku).
 - Belum ada TLS di kanal daemon (gunakan `adb reverse`, tunnel SSH, atau VPN).
 - **Dukungan MaaFramework berupa importer plus subset runner untuk node dasar, bukan port MaaFramework.**
   - Yang didukung: TemplateMatch (di tangkapan layar yang diperkecil), FeatureMatch (didekati sebagai template match), DirectHit, dan OCR **hanya sebagai teks aksesibilitas**. Tidak ada OCR di perangkat, jadi node OCR di game/aplikasi canvas tidak akan cocok.

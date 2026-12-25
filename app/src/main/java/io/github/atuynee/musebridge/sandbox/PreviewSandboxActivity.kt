@@ -210,14 +210,14 @@ class PreviewSandboxActivity : Activity() {
     private fun stepCard(g: StoryboardGraph, i: Int, s: Step): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Flat.box(this@PreviewSandboxActivity, Flat.WHITE, Flat.INK, 1)
+            background = Flat.box(this@PreviewSandboxActivity, Flat.SURFACE, Flat.LINE, 1)
             val p = Flat.dp(this@PreviewSandboxActivity, 8)
             setPadding(p, p, p, p)
             layoutParams = Flat.blockParams(this@PreviewSandboxActivity, 8)
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val thumb = ImageView(this).apply {
-            background = Flat.box(this@PreviewSandboxActivity, Flat.PINK_SOFT, Flat.INK, 1)
+            background = Flat.box(this@PreviewSandboxActivity, Flat.DEEP, Flat.LINE, 1)
             scaleType = ImageView.ScaleType.FIT_CENTER
             val bmp: Bitmap? = store.loadBitmap(g.id, s.cropFile)
             if (bmp != null) setImageBitmap(BitmapUtil.scaledForDisplay(bmp, 240))

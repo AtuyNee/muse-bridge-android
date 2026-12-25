@@ -24,6 +24,10 @@ daemon → phone   {"type":"hello_ok","session":"a1b2c3d4e5f6"}
 ```
 
 `proof = hex(HMAC-SHA256(key = token, message = nonce))`. The daemon compares in constant time.
+The capability list is longer on newer builds. 0.2.0 also advertises `messages` (§9),
+`ready_options` (executable message options and affirms with a screen condition, §9.1) and
+`timeline` (recording batches, §10). The daemon must not depend on a capability the phone did
+not advertise.
 `device` is a free label typed by the user (no hardware identifiers). After `auth_error` the
 phone stops reconnecting until the user changes the settings. One phone at a time: a new
 authenticated connection replaces the previous one.
@@ -38,7 +42,7 @@ every ~15 s; the phone drops the link after 60 s of silence.
 | `ping` | `id` | replies `pong` with the same `id` |
 | `request_state` | `id` | replies `state` with the same `id` |
 | `action` | `plan` (see §4) | runs the plan, replies `action_result` |
-| `affirm` | `id`, `question`, `options[]` (`label`, `plan` or `null`), `timeout_ms` (1000–300000, default 15000) | shows the overlay; replies `affirm_result` |
+| `affirm` | `id`, `question`, `options[]` (`label`, `plan` or `null`, optional `risk`), `timeout_ms` (1000–300000, default 15000), optional `screen` {`package`, `text`} | 0.2.0+: queued as a ready option behind the edge handle (badge), re-checked before running (see §9.1); without accessibility or during an emergency stop it falls back to the overlay. Replies `affirm_result` |
 | `chat` | `id`, `text`, `from` (`"agent"`), `context` (object or null) | shown in *Chat with agent* |
 | `graph_patch` | `id`, `storyboard`, `ops[]` (see §6), `note` | applies as a new storyboard version; replies `graph_patch_result` |
 | `pause` | `reason` | sets the global pause flag (no actions, no layout) |
@@ -49,6 +53,7 @@ every ~15 s; the phone drops the link after 60 s of silence.
 | `run_mode` | `id`, `storyboard`, `max_steps` (1–2000, default 200) | asks the user in the overlay (Run / Cancel, 45 s), then runs the mode with the auto runner; sends `event` `mode_progress` per action and one final `run_result` |
 | `stop_mode` | `id` | stops the running mode; replies `run_result` with status `stopping` or `idle` |
 | `screenshot` | `id`, `max_width` (160–720, default 540) | captures **one** downscaled JPEG, only if every gate in §3.1 holds; replies `screenshot_result` |
+| `timeline_ack` | `batch`, `status` (`stored` / `duplicate`) | marks a queued recording batch as acknowledged (see §10); unknown batch ids are ignored |
 
 Examples:
 
@@ -73,7 +78,7 @@ packages at 2 MB and computes `sha256` itself; host bigger packages and send a `
 | `pong` | `id` | answer to `ping` |
 | `status` | `paused`, `accessibility`, `overlay`, `allowlist` (count, `-1` = all apps), `screenshots` (device can capture), `daemon_screenshots` (user allows the `screenshot` command) | after connect, when pause changes and when the user flips *Allow daemon screenshots* |
 | `state` | `id`, `package`, `paused`, `allowed`, `note`, `tree` (see §5 or `null`) | answer to `request_state`, or sent manually from the Layout viewer |
-| `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode` |
+| `event` | `kind`, `data` | `window_changed` `{package, class}` for allowlisted apps; `emergency_stop` `{reason}`; `mode_progress` `{storyboard, step, name, executed}` during a `run_mode`; `timeline_batch` (see §10) when the user sends a reviewed recording range |
 | `action_result` | `plan`, `status`, `detail`, `executed` (number of actions completed) | after an `action` |
 | `affirm_result` | `id`, `choice` (index or `null`), `label`, `status`, `detail` | after an `affirm` |
 | `graph_patch_result` | `id`, `status` (`applied`/`rejected`), `version`, `detail` | after a `graph_patch` |
@@ -243,9 +248,11 @@ out when a step has no expected text. Scores ≥ **0.40** stay candidates. Actin
 risk-tier threshold: navigation 0.65, normal 0.75, risky 0.90 **and** matching text. A user
 threshold can only make a step stricter.
 
-## 9. Session discussion channel (dock ↔ daemon ↔ Muse)
+## 9. Session discussion channel (edge handle ↔ daemon ↔ Muse)
 
-A two-way thread lives inside the continuous session dock on the phone. The path is
+A two-way thread lives behind the edge handle on the phone (0.2.0 replaced the old session
+dock): the handle shows a badge, the rail shows ready options, and typing happens in the
+normal *Compose* screen because overlays never take keyboard focus. The path is
 **Muse Bridge overlay ↔ bridge daemon ↔ the Muse process**. No browser or muse.ai page is ever
 opened. The physical link is the normal daemon connection: adb reverse, SSH tunnel,
 VPN/Tailscale, or a configured daemon host. Phones that support it advertise the capability `messages`.
@@ -268,10 +275,10 @@ VPN/Tailscale, or a configured daemon host. Phones that support it advertise the
 ### Wire messages
 | Direction | Message | Meaning |
 |---|---|---|
-| daemon → phone | `msg_send {id, thread, msg_type, text, options?, urgent?, timeout_s?, context?}` | Shown in the dock panel. Urgent opens the compact panel and never takes over the whole screen |
+| daemon → phone | `msg_send {id, thread, msg_type, text, options?, urgent?, timeout_s?, context?, screen?}` | Badge on the edge handle; options with an `action_plan` appear as ready options in the rail (§9.1). Urgent marks the handle and never takes over the whole screen |
 | phone → daemon | `event msg_delivered {id, thread}` | The phone stored it; the daemon removes it from its outbox |
-| phone → daemon | `event msg_reply {id, reply_id, thread, type, text, choice?, choice_label?, plan?, timestamp, context}` | User answer. `id` is the question id |
-| phone → daemon | `event msg_user {id, thread, text, timestamp, context}` | A message or instruction the user started from the dock |
+| phone → daemon | `event msg_reply {id, reply_id, thread, type, text, choice?, choice_label?, plan?, result?, timestamp, context}` | User answer. `id` is the question id. `result` {`status`, `detail`, `executed`} is present when the choice had an executable plan (or was refused, see §9.1) |
+| phone → daemon | `event msg_user {id, thread, text, timestamp, context}` | A message or instruction the user started from Compose (edge handle → *Message Muse*) |
 | phone → daemon | `event msg_timeout {id, thread, action:"none"}` | An unanswered question expired. Nothing was done |
 | daemon → phone | `msg_ack {id, read:false}` | Sent automatically by the daemon when it queues a reply/user message → `delivered_to_daemon` |
 | daemon → phone | `msg_ack {id, read:true}` | Explicit read by the Muse process (`bridge_daemon.py ack <id>`) → `read_by_muse` |
@@ -282,12 +289,56 @@ own persistent outbox and read-ack queue (`~/.muse-bridge/messages.json`) and fl
 Older phones and daemons ignore these types (unknown `event` kinds are already ignored),
 so existing messages are unchanged.
 
+### 9.1 Ready options (affirmation-first, capability `ready_options`)
+
+A message option may carry the action plan itself, so that a single tap runs it locally with no
+new Muse inference:
+
+```json
+{"type":"msg_send","id":"m7","thread":"t_m7","msg_type":"quick_choice","text":"Open Wi-Fi settings?",
+ "screen":{"package":"com.example.settings","text":"Network"},
+ "options":[{"label":"Open","plan":null,"risk":"navigation",
+             "action_plan":{"id":"p1","ttl_ms":60000,"actions":[{"do":"tap_text","text":"Wi-Fi"}]}},
+            {"label":"Not now","plan":null}]}
+```
+
+- Option fields: `label`, `plan` (older label-only string or `null`), optional `action_plan`
+  (a §4 plan) and optional `risk`: `navigation` (default), `normal`, `risky`, `account` or
+  `payment`. The last three run only after a **press-and-hold** of 600 ms; a plain tap does nothing.
+- `screen` {`package`, `text`} is the screen the plan was computed for. The reference daemon
+  refuses executable options without `screen.package` and allows at most **3** choices on such a
+  message. `text` is optional: a case-insensitive substring of a visible, non-editable text.
+- The phone shows the option only while the condition's package is in front, and **re-checks
+  everything right before running**, in this order: expiry, kill switch, pause, accessibility,
+  allowlist, screen condition. Results:
+  - `ok`: the plan runs, and `msg_reply.result.status` is `executed`, `failed`, `blocked`,
+    `paused`, `expired` or `cancelled`. `executed` counts the completed actions.
+  - `paused`, `not_allowed`, `screen_changed` or `no_accessibility`: nothing runs, the option
+    stays offered and the user may fix the situation and tap again. Nothing is reported yet.
+  - `expired` or `kill_switch`: nothing runs, and this is reported as `result.status`.
+  - A choice without a plan is reported as `chosen` (answer only).
+- Ignoring an option, dismissing it, or letting it time out never runs anything. While a plan is
+  running, the message timeout is paused so that the result reply is not pre-empted.
+- `affirm` (§2) uses the same path on 0.2.0 phones: per-option `risk` and a message-level
+  `screen` are accepted and reported back via `affirm_result` (`dismissed` when ignored). The
+  overlay fallback (no accessibility) does **not** check the screen condition.
+- Older phones ignore `action_plan`, `risk` and `screen` and see answer-only choices. Older
+  daemons simply never send them.
+
 ### Daemon CLI (talks to the running `serve` over a mode-600 unix socket in the state dir)
 ```
 bridge_daemon.py msg "text" [--type info|question|data|choice|affirmation] [--options a,b,c] [--urgent] [--timeout N] [--wait]
+bridge_daemon.py options "question" --option 'LABEL=PLANSPEC' [--option …] [--options 'Not now'] \
+        --screen-package com.example.settings [--screen-text Network] [--risk navigation|normal|risky|account|payment] [--wait]
 bridge_daemon.py inbox [--wait N]
 bridge_daemon.py ack <id>
+bridge_daemon.py timeline [batch]
 ```
+- `options` takes the same flags as `msg` and defaults to `--type choice`. `--option` is
+  repeatable (at most 3 choices in total). PLANSPEC uses the console plan syntax
+  (e.g. `taptext:Wi-Fi;wait:text:Network,4000`) with a 60 s plan TTL. `--risk` applies to every
+  executable option of the message. `msg --option …` behaves the same.
+- `--wait` on an executable option prints the reply including the local `result`.
 - `msg --wait` prints the reply JSON. Exit codes: `0` replied/sent, `3` timed out (no action), `4` daemon not
   running (queued in the state file and sent when `serve` starts), `2` error.
 - `inbox` prints and consumes the queued spontaneous user messages. `--wait N` waits for the next one and exits `3` if none arrives.
@@ -295,10 +346,83 @@ bridge_daemon.py ack <id>
 - State dir: `--state-dir` or `MUSE_BRIDGE_STATE`, default `~/.muse-bridge`.
 
 ### Token honesty
-- **No Muse tokens are used** by local bridge and daemon work: the overlay, the dock, queueing and delivery, acks,
-  capture, keyframe matching, the auto runner, gestures, affirmations that carry a prepared plan, and local execution.
+- **No Muse tokens are used** by local bridge and daemon work: the overlay, the edge handle, queueing and delivery, acks,
+  capture, keyframe matching, the auto runner, gestures, affirmations and ready options that carry a prepared plan,
+  local execution, timeline recording and review, and storing batches on the daemon.
 - **Muse account tokens/limit are used** only when the Muse process actually reads a message and
   thinks, decides, or replies. (Claude Code building this app uses a separate Claude subscription limit.)
 - The design keeps Muse calls to a minimum. Events are batched in the queue and read with one `inbox` call. The phone keeps
   local state summaries in `context`. Quick-choice/affirmation options carry prepared plans, so a tap can be carried out
   without new inference. Muse is needed only for unknown or risky situations or real discussion.
+
+## 10. Timeline recording batches (capability `timeline`)
+
+The user can record a bounded timeline on the phone (edge handle → *Record*, or Library →
+*Recordings*), review it, select a range and press **Send to Muse**. Recording is started,
+paused and stopped **only by the user on the phone**; no daemon command can start it.
+
+What is recorded (local first, in the app's private storage, deleted after 7 days):
+- Only while recording, and only for allowlisted apps in front: never Muse Bridge itself, the
+  system UI or the keyboard. Leaving the allowlist or pausing records a `gap` and drops events
+  until it is back.
+- Event kinds:
+  - `window`.
+  - `click` (the tapped text).
+  - `scroll` (`dx`/`dy`, summarised as a direction).
+  - `edit` (*that* a field changed, never its contents; nothing at all for password fields).
+  - `snapshot` (up to 40 visible non-editable texts, at most 2 per second, deduplicated).
+  - `frame` (opt-in JPEG keyframe, at most one per 1.5 s, near-duplicates dropped, never while a
+    password field may be visible).
+  - `gap`.
+- Caps: 2000 events, 120 frames and 10 minutes per recording. Recording also stops when
+  accessibility goes off and on an emergency stop.
+
+Phone → daemon, after the user presses *Send* (synthetic example):
+
+```json
+{"type":"event","kind":"timeline_batch","data":{
+  "batch":"b_rec1_0","recording":"rec1","name":"Recording 14:05","from":1,"to":3,"include_frames":false,
+  "events":[
+    {"seq":1,"t":1700000000000,"pkg":"com.example.settings","kind":"window","text":"Settings","summary":"screen Settings"},
+    {"seq":2,"t":1700000001200,"pkg":"com.example.settings","kind":"click","text":"Network","bounds":[0.1,0.3,0.9,0.36],"summary":"tap \"Network\""},
+    {"seq":3,"t":1700000002500,"pkg":"com.example.settings","kind":"scroll","dy":240,"summary":"scroll down"}],
+  "summary":{"recording":"rec1","name":"Recording 14:05","duration_s":3,"apps":["com.example.settings"],
+             "counts":{"window":1,"click":1,"scroll":1},"taps":["Network"]}}}
+```
+
+- A batch holds at most 200 events, so a longer selected range is split into several batches.
+  Bounds are normalised `[left, top, right, bottom]`.
+- `summary` (a per-recording overview) is present only on the batch that starts at the
+  recording's first event, so Muse reads one overview instead of every event.
+- `frames[]` {`seq`, `format:"jpeg"`, `data_b64`} is present **only** when the user ticked
+  *include frames* for this send. That option is off by default and allows at most 4 frames of
+  400 KB or less per batch. Without it, frame events carry no file name either.
+
+Daemon → phone:
+
+```json
+{"type":"timeline_ack","batch":"b_rec1_0","status":"stored"}
+```
+
+- **Storing:** the daemon writes the batch to `<state-dir>/timeline/<batch>.json` (mode 600,
+  atomic rename) and acks with `stored` **only after the file is on disk**. Frames are decoded to
+  `timeline/frames/<batch>_<seq>.jpg`, and the stored JSON lists `frame_files` instead of the base64.
+- **Duplicates:** a batch id the daemon already has is acked with `duplicate` and not rewritten.
+- **Malformed batches** (no `batch` id or no `events` list) are logged and **not** acked.
+- **Phone side:** each batch moves `queued` → `sent` → `acked`, and is done only after its ack.
+  On every (re)connect, `sent` batches go back to `queued` and are resent in order. This is safe
+  because the daemon dedupes. The newest 50 acked batches are kept for display.
+- **Older daemons** ignore the unknown event kind. Their batches simply stay queued on the phone.
+
+Daemon CLI. It works whether `serve` is running or not; when it is not, it reads the files directly:
+
+```
+bridge_daemon.py timeline              # {"status":"ok","batches":[{batch, recording, name, from, to, events, frames, received_at, summary}, …]}
+bridge_daemon.py timeline b_rec1_0     # {"status":"ok","batch":{…stored JSON…}}   (exit 2 if unknown)
+```
+
+The control socket also answers `{"op":"timeline"}`, and `{"op":"status"}` includes `timeline_batches`.
+
+Token honesty: recording, review, conversion to a task or a repeat option, queueing, sending
+and storing use **no Muse tokens**. Tokens are used only when the Muse process reads a stored
+batch and reasons about it.

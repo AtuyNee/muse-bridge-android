@@ -120,6 +120,19 @@ class BridgeSettings(ctx: Context) {
         get() = p.getBoolean("daemon_screenshots", false)
         set(v) = p.edit().putBoolean("daemon_screenshots", v).apply()
 
+    /**
+     * Timeline recording: also keep rate-limited, deduplicated screen frames (app-private,
+     * never with a password field on screen). Default OFF; not part of backups.
+     */
+    var recordFrames: Boolean
+        get() = p.getBoolean("record_frames", false)
+        set(v) = p.edit().putBoolean("record_frames", v).apply()
+
+    /** Separate opt-in: frames may be included when a recording batch is sent to Muse. Default OFF. */
+    var sendFrames: Boolean
+        get() = p.getBoolean("send_frames", false)
+        set(v) = p.edit().putBoolean("send_frames", v).apply()
+
     /** Set by the emergency stop; cleared only when the user resumes automation on the phone. */
     var killSwitch: Boolean
         get() = p.getBoolean("kill_switch", false)

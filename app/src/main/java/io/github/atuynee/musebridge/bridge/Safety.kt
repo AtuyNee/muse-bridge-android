@@ -42,6 +42,7 @@ object Safety {
             MuseAccessibilityService.instance?.executor?.cancelAll()
             io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("paused")
         }
+        io.github.atuynee.musebridge.a11y.HandleController.refresh()
         BridgeHub.log(if (paused) "automation PAUSED ($reason)" else "automation resumed ($reason)")
         BridgeHub.send(statusMsg(ctx))
     }
@@ -57,7 +58,10 @@ object Safety {
         s.paused = true
         s.daemonScreenshots = false
         AffirmationOverlay.dismiss()
+        io.github.atuynee.musebridge.session.OptionCenter.dismissAll()
+        io.github.atuynee.musebridge.record.TimelineRecorder.stop(ctx, "emergency stop")
         io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("emergency stop")
+        io.github.atuynee.musebridge.a11y.HandleController.destroy()
         MuseAccessibilityService.instance?.let { svc ->
             svc.executor.cancelAll()
             svc.overlays.removeAll()

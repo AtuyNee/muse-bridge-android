@@ -43,9 +43,11 @@ object Protocol {
                 id = o.str("id").also { require(it.isNotEmpty()) { "affirm needs id" } },
                 question = o.str("question"),
                 options = o.objList("options").map { opt ->
-                    AffirmOption(opt.str("label").ifEmpty { "?" }, opt.obj("plan")?.let { ActionPlan.fromJson(it, nowMs) })
+                    AffirmOption(opt.str("label").ifEmpty { "?" }, opt.obj("plan")?.let { ActionPlan.fromJson(it, nowMs) },
+                        OptionLogic.normRisk(opt.strOrNull("risk")))
                 }.also { require(it.isNotEmpty()) { "affirm needs options" } },
-                timeoutMs = o.long("timeout_ms", 15_000).coerceIn(1000, 300_000)
+                timeoutMs = o.long("timeout_ms", 15_000).coerceIn(1000, 300_000),
+                screen = ScreenCondition.fromMap(o.obj("screen"))
             )
             "graph_patch" -> Msg.GraphPatch(
                 o.str("id"), o.str("storyboard"),
@@ -72,10 +74,13 @@ object Protocol {
             "msg_send" -> Msg.MsgSend(
                 id = o.str("id").also { require(it.isNotEmpty()) { "msg_send needs id" } },
                 thread = o.str("thread"), msgType = o.str("msg_type", o.str("kind", "info")), text = o.str("text"),
-                options = o.list("options").mapNotNull { MsgOption.fromAny(it) }, urgent = o.bool("urgent", false),
-                timeoutS = o.intOrNull("timeout_s")?.coerceIn(5, 86_400), context = o.obj("context")
+                // strict: an executable option with an invalid plan rejects the whole message (never half-parsed).
+                options = o.list("options").mapNotNull { MsgOption.fromAny(it, strict = true, nowMs = nowMs) }, urgent = o.bool("urgent", false),
+                timeoutS = o.intOrNull("timeout_s")?.coerceIn(5, 86_400), context = o.obj("context"),
+                screen = ScreenCondition.fromMap(o.obj("screen"))
             )
             "msg_ack" -> Msg.MsgAck(o.str("id").also { require(it.isNotEmpty()) { "msg_ack needs id" } }, o.bool("read", false))
+            "timeline_ack" -> Msg.TimelineAck(o.str("batch").also { require(it.isNotEmpty()) { "timeline_ack needs batch" } }, o.str("status", "stored"))
             // phone → daemon
             "hello" -> Msg.Hello(o.str("device"), o.str("app_version"), o.str("proof"), o.int("protocol", VERSION), o.strList("capabilities"))
             "state" -> Msg.State(o.str("id"), o.str("package"), o.obj("tree"), o.bool("paused", false), o.bool("allowed", true), o.strOrNull("note"))
@@ -100,8 +105,9 @@ object Protocol {
     }
 }
 
-data class AffirmOption(val label: String, val plan: ActionPlan?) {
-    fun toJson(): Map<String, Any?> = linkedMapOf("label" to label, "plan" to plan?.toJson())
+/** [risk]: navigation (default) | normal | risky | account | payment — the last three need a 600 ms hold. */
+data class AffirmOption(val label: String, val plan: ActionPlan?, val risk: String = "navigation") {
+    fun toJson(): Map<String, Any?> = linkedMapOf("label" to label, "plan" to plan?.toJson(), "risk" to risk)
 }
 
 sealed class Msg {
@@ -134,9 +140,12 @@ sealed class Msg {
         override val type = "action"
         override fun body() = mapOf("plan" to plan.toJson())
     }
-    data class Affirm(val id: String, val question: String, val options: List<AffirmOption>, val timeoutMs: Long = 15_000) : Msg() {
+    /** Older one-shot question; shown as a ready option on the edge handle. [screen] is optional (backwards compatible). */
+    data class Affirm(val id: String, val question: String, val options: List<AffirmOption>, val timeoutMs: Long = 15_000,
+                      val screen: ScreenCondition = ScreenCondition()) : Msg() {
         override val type = "affirm"
-        override fun body() = mapOf("id" to id, "question" to question, "options" to options.map { it.toJson() }, "timeout_ms" to timeoutMs)
+        override fun body() = mapOf("id" to id, "question" to question, "options" to options.map { it.toJson() }, "timeout_ms" to timeoutMs,
+            "screen" to screen.toMap())
     }
     data class GraphPatch(val id: String, val storyboard: String, val ops: List<PatchOp>, val note: String) : Msg() {
         override val type = "graph_patch"
@@ -188,11 +197,22 @@ sealed class Msg {
     }
 
     /** Discussion message from Muse for the session dock (see engine/Messages.kt). */
+    /**
+     * Discussion message / ready option set from Muse. Options may carry an executable plan
+     * (`action_plan`); [screen] is the condition re-checked before such a plan runs.
+     */
     data class MsgSend(val id: String, val thread: String, val msgType: String, val text: String, val options: List<MsgOption> = emptyList(),
-                       val urgent: Boolean = false, val timeoutS: Int? = null, val context: JObj? = null) : Msg() {
+                       val urgent: Boolean = false, val timeoutS: Int? = null, val context: JObj? = null,
+                       val screen: ScreenCondition = ScreenCondition()) : Msg() {
         override val type = "msg_send"
         override fun body() = mapOf("id" to id, "thread" to thread, "msg_type" to msgType, "text" to text,
-            "options" to options.map { it.toMap() }, "urgent" to urgent, "timeout_s" to timeoutS, "context" to context)
+            "options" to options.map { it.toMap() }, "urgent" to urgent, "timeout_s" to timeoutS, "context" to context,
+            "screen" to screen.toMap())
+    }
+    /** Daemon stored a timeline batch (it dedupes by batch id); only then does the phone mark it sent. */
+    data class TimelineAck(val batchId: String, val status: String = "stored") : Msg() {
+        override val type = "timeline_ack"
+        override fun body() = mapOf("batch" to batchId, "status" to status)
     }
     /** Daemon ack of a phone message: delivered to the daemon queue, or [read] = explicitly read by the Muse process. */
     data class MsgAck(val id: String, val read: Boolean = false) : Msg() {

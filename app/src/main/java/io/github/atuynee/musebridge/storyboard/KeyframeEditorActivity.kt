@@ -191,7 +191,7 @@ class KeyframeEditorActivity : Activity() {
         leave()
     }
 
-    /** Session flow: go back to the target app (dock still alive) instead of the dashboard. */
+    /** Session flow: go back to the target app (the edge handle follows, with bounded retries) instead of home. */
     private fun leave() {
         if (intent.getBooleanExtra(EXTRA_RETURN_TO_TARGET, false)) {
             io.github.atuynee.musebridge.session.SessionController.returnToTarget(this)

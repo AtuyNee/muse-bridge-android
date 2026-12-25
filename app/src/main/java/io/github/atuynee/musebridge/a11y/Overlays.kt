@@ -3,10 +3,8 @@ package io.github.atuynee.musebridge.a11y
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -16,17 +14,22 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.atuynee.musebridge.ui.Flat
+import io.github.atuynee.musebridge.ui.Trail
 
 /**
  * Windows owned by the accessibility service (TYPE_ACCESSIBILITY_OVERLAY: no overlay permission
  * needed, removed automatically when the service stops).
+ *
+ * Escape rule: an overlay window is NEVER focusable. Back, gestures and the keyboard always
+ * belong to the app underneath. [add] and [update] re-apply FLAG_NOT_FOCUSABLE whatever the
+ * caller passed, and overlays never contain text input (OverlayPolicyTest enforces both).
  */
 class OverlayHost(private val svc: AccessibilityService) {
     private val wm = svc.getSystemService(WindowManager::class.java)
     private val views = mutableListOf<View>()
 
     fun add(v: View, lp: WindowManager.LayoutParams): Boolean = try {
-        wm.addView(v, lp)
+        wm.addView(v, enforceNotFocusable(lp))
         views.add(v)
         true
     } catch (e: Exception) {
@@ -34,7 +37,7 @@ class OverlayHost(private val svc: AccessibilityService) {
     }
 
     fun update(v: View, lp: WindowManager.LayoutParams) {
-        if (v in views) runCatching { wm.updateViewLayout(v, lp) }
+        if (v in views) runCatching { wm.updateViewLayout(v, enforceNotFocusable(lp)) }
     }
 
     fun remove(v: View) {
@@ -48,6 +51,12 @@ class OverlayHost(private val svc: AccessibilityService) {
     fun contains(v: View): Boolean = v in views
 
     companion object {
+        /** Forces the no-focus flags on any overlay window (also used by the app-overlay fallback). */
+        fun enforceNotFocusable(lp: WindowManager.LayoutParams): WindowManager.LayoutParams {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            return lp
+        }
+
         fun params(
             width: Int = ViewGroup.LayoutParams.MATCH_PARENT,
             height: Int = ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -72,39 +81,38 @@ class OverlayHost(private val svc: AccessibilityService) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
             }
+
+        /** Overlay panel width: the screen minus margins, at most 380dp (never a full-width bar on tablets). */
+        fun panelWidth(ctx: Context): Int {
+            val w = ctx.resources.displayMetrics.widthPixels
+            return minOf(w - Flat.dp(ctx, 16), Flat.dp(ctx, 380))
+        }
     }
 }
 
 /**
- * A small flat control panel floating above other apps (capture buttons, teach strip,
- * step-by-step controls). Hide it with [hiddenWhile] before taking a screenshot.
+ * Legacy compact control panel for capture, teach, layout capture, sandbox live and auto run.
+ * Lone Trail overlay surface, centred at the top, never focusable and with no text input
+ * (message typing moved to ComposeActivity). Hide it with [hiddenWhile] before a screenshot.
  */
 class FloatingPanel(private val svc: MuseAccessibilityService, private val gravity: Int = Gravity.TOP) {
     private val ctx: Context = svc
     val root = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = Flat.layeredFrame(ctx)
-        val p = Flat.dp(ctx, 8)
-        setPadding(p, p, p, p)
+        background = Trail.overlaySurface(ctx)
+        setPadding(Flat.dp(ctx, 12), Flat.dp(ctx, 10), Flat.dp(ctx, 12), Flat.dp(ctx, 10))
     }
-    private val title = TextView(ctx).apply {
-        setTextColor(Flat.INK)
-        textSize = 13f
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        setBackgroundColor(Flat.PINK_SOFT)
-        setPadding(Flat.dp(ctx, 6), Flat.dp(ctx, 3), Flat.dp(ctx, 6), Flat.dp(ctx, 3))
-    }
+    private val title = Flat.micro(ctx, "", Flat.BONE)
     private val message = TextView(ctx).apply {
-        setTextColor(Flat.INK)
-        textSize = 12f
-        typeface = Typeface.MONOSPACE
+        setTextColor(Flat.TEXT)
+        textSize = 13f
+        setPadding(0, Flat.dp(ctx, 4), 0, 0)
     }
     private val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    /** Optional section between the message and the buttons (session message panel). */
+    /** Optional section between the message and the buttons. */
     val extra = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    private val lp = OverlayHost.params(gravity = gravity).apply {
-        val m = Flat.dp(ctx, 8)
-        x = 0; y = if (gravity == Gravity.TOP) Flat.dp(ctx, 32) else m
+    private val lp = OverlayHost.params(width = OverlayHost.panelWidth(ctx), gravity = gravity or Gravity.CENTER_HORIZONTAL).apply {
+        x = 0; y = if (gravity == Gravity.TOP) Flat.dp(ctx, 32) else Flat.dp(ctx, 96)
     }
     private var shown = false
     private val main = Handler(Looper.getMainLooper())
@@ -116,16 +124,7 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
         root.addView(buttons)
     }
 
-    /** Lets the panel take keyboard focus (free-text reply). Off again restores the app's keyboard/back. */
-    fun setFocusable(focusable: Boolean) {
-        val f = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        val want = if (focusable) lp.flags and f.inv() else lp.flags or f
-        if (want == lp.flags) return
-        lp.flags = want
-        if (shown) svc.overlays.update(root, lp)
-    }
-
-    fun setTitle(t: String) { title.text = "▌$t" }
+    fun setTitle(t: String) { title.text = t.uppercase() }
     fun setMessage(t: String) { message.text = t }
 
     /** Buttons laid out two per row; labels in [quiet] (stop / cancel) get the quiet style. */
@@ -133,7 +132,9 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
         buttons.removeAllViews()
         items.toList().chunked(2).forEach { chunk ->
             val views = chunk.map { (label, action) ->
-                Flat.button(ctx, label, if (label in quiet) Flat.Kind.QUIET else Flat.Kind.NORMAL) { action() }
+                Flat.button(ctx, label, if (label in quiet) Flat.Kind.QUIET else Flat.Kind.NORMAL) { action() }.apply {
+                    minHeight = Flat.dp(ctx, 44); minimumHeight = Flat.dp(ctx, 44); textSize = 14f
+                }
             }
             buttons.addView(Flat.row(ctx, *views.toTypedArray()))
         }
@@ -160,36 +161,33 @@ class FloatingPanel(private val svc: MuseAccessibilityService, private val gravi
     }
 }
 
+/** Shared paints for the shadow-mode markers: orange = would act, amber = would not. */
+private fun markerPaints(ctx: Context, acting: Boolean): Triple<Paint, Paint, Paint> = Triple(
+    Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = Flat.dpf(ctx, 3f); color = if (acting) Flat.ORANGE else Flat.WARN },
+    Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = Flat.dpf(ctx, 1f); color = Trail.OVERLAY_BG },
+    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Flat.BONE; textSize = Flat.dpf(ctx, 13f); typeface = Flat.MONO }
+)
+
 /** Crosshair + label drawn where an action *would* happen (shadow mode). Never touchable. */
-class ShadowMarker(ctx: Context, private val xPx: Float, private val yPx: Float, private val label: String, private val acting: Boolean) : View(ctx) {
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = Flat.dp(ctx, 4).toFloat()
-        color = if (acting) Flat.PINK else Flat.WARN
-    }
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = Flat.dp(ctx, 2).toFloat()
-        color = Flat.INK
-    }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Flat.INK
-        textSize = Flat.dp(ctx, 13).toFloat()
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-    }
-    private val labelBg = Paint().apply { color = Color.WHITE }
+class ShadowMarker(ctx: Context, private val xPx: Float, private val yPx: Float, private val label: String, acting: Boolean) : View(ctx) {
+    private val paints = markerPaints(ctx, acting)
+    private val ring = paints.first
+    private val ink = paints.second
+    private val text = paints.third
+    private val labelBg = Paint().apply { color = Trail.OVERLAY_BG }
+    private val edge = Paint().apply { style = Paint.Style.STROKE; strokeWidth = Flat.dpf(ctx, 1f); color = Trail.OVERLAY_EDGE }
 
     override fun onDraw(canvas: Canvas) {
-        val r = Flat.dp(context, 28).toFloat()
+        val r = Flat.dpf(context, 26f)
+        canvas.drawCircle(xPx, yPx, r + Flat.dpf(context, 2f), ink)
         canvas.drawCircle(xPx, yPx, r, ring)
-        canvas.drawCircle(xPx, yPx, r + Flat.dp(context, 3), ink)
-        canvas.drawLine(xPx - r * 1.6f, yPx, xPx + r * 1.6f, yPx, ink)
-        canvas.drawLine(xPx, yPx - r * 1.6f, xPx, yPx + r * 1.6f, ink)
+        canvas.drawLine(xPx - r * 1.6f, yPx, xPx + r * 1.6f, yPx, ring)
+        canvas.drawLine(xPx, yPx - r * 1.6f, xPx, yPx + r * 1.6f, ring)
         val tw = text.measureText(label)
         val tx = (xPx - tw / 2).coerceIn(8f, (width - tw - 8f).coerceAtLeast(8f))
         val ty = if (yPx + r * 2.4f < height) yPx + r * 2.4f else yPx - r * 2f
-        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 8, labelBg)
-        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 8, ink)
+        canvas.drawRect(tx - 8, ty - text.textSize - 2, tx + tw + 8, ty + 8, labelBg)
+        canvas.drawRect(tx - 8, ty - text.textSize - 2, tx + tw + 8, ty + 8, edge)
         canvas.drawText(label, tx, ty, text)
     }
 
@@ -207,33 +205,23 @@ class ShadowMarker(ctx: Context, private val xPx: Float, private val yPx: Float,
 class ShadowRegion(
     ctx: Context,
     private val l: Float, private val t: Float, private val r: Float, private val b: Float,
-    private val label: String, private val matched: Boolean
+    private val label: String, matched: Boolean
 ) : View(ctx) {
-    private val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = Flat.dp(ctx, 3).toFloat()
-        color = if (matched) Flat.PINK else Flat.WARN
-    }
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = Flat.dp(ctx, 1).toFloat()
-        color = Flat.INK
-    }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Flat.INK
-        textSize = Flat.dp(ctx, 12).toFloat()
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-    }
-    private val labelBg = Paint().apply { color = Color.WHITE }
+    private val paints = markerPaints(ctx, matched)
+    private val frame = paints.first
+    private val ink = paints.second
+    private val text = paints.third
+    private val labelBg = Paint().apply { color = Trail.OVERLAY_BG }
+    private val edge = Paint().apply { style = Paint.Style.STROKE; strokeWidth = Flat.dpf(ctx, 1f); color = Trail.OVERLAY_EDGE }
 
     override fun onDraw(canvas: Canvas) {
+        canvas.drawRect(l - 2, t - 2, r + 2, b + 2, ink)
         canvas.drawRect(l, t, r, b, frame)
-        canvas.drawRect(l - 3, t - 3, r + 3, b + 3, ink)
         val tw = text.measureText(label)
         val tx = l.coerceIn(8f, (width - tw - 8f).coerceAtLeast(8f))
         val ty = if (t - text.textSize - 8 > 0) t - 8 else (b + text.textSize + 8).coerceAtMost(height - 8f)
-        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 6, labelBg)
-        canvas.drawRect(tx - 6, ty - text.textSize, tx + tw + 6, ty + 6, ink)
+        canvas.drawRect(tx - 8, ty - text.textSize - 2, tx + tw + 8, ty + 6, labelBg)
+        canvas.drawRect(tx - 8, ty - text.textSize - 2, tx + tw + 8, ty + 6, edge)
         canvas.drawText(label, tx, ty, text)
     }
 

@@ -25,7 +25,10 @@ class CommandRouter(ctx: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val settings = BridgeSettings(app)
 
-    init { io.github.atuynee.musebridge.session.MessageCenter.attach(app) }
+    init {
+        io.github.atuynee.musebridge.session.MessageCenter.attach(app)
+        io.github.atuynee.musebridge.record.TimelineQueue.attach(app)
+    }
 
     fun handle(msg: Msg) {
         when (msg) {
@@ -59,6 +62,7 @@ class CommandRouter(ctx: Context) {
             is Msg.Screenshot -> main.post { daemonScreenshot(msg) }
             is Msg.MsgSend -> io.github.atuynee.musebridge.session.MessageCenter.incoming(app, msg)
             is Msg.MsgAck -> io.github.atuynee.musebridge.session.MessageCenter.acked(app, msg.id, msg.read)
+            is Msg.TimelineAck -> io.github.atuynee.musebridge.record.TimelineQueue.acked(app, msg.batchId)
             is Msg.SessionCmd -> main.post { io.github.atuynee.musebridge.session.SessionController.command(app, msg.command, msg.target, msg.storyboard) }
             is Msg.Pause -> main.post { Safety.setPaused(app, true, "daemon: ${msg.reason}", byUser = false) }
             is Msg.Resume -> main.post { Safety.setPaused(app, false, "daemon", byUser = false) }
@@ -87,12 +91,22 @@ class CommandRouter(ctx: Context) {
         }
     }
 
+    /**
+     * `affirm`: with the accessibility service on it becomes a ready option on the edge handle
+     * (badge/pulse only; one tap re-checks and runs the plan locally). Without it, the explicit
+     * overlay panel is the fallback (needs the overlay permission).
+     */
     private fun showAffirm(a: Msg.Affirm) {
-        val shown = AffirmationOverlay.show(app, a) { choice, label, status, detail ->
+        val onResult: (Int?, String?, String, String) -> Unit = { choice, label, status, detail ->
             BridgeHub.log("affirm ${a.id} → $status ${label ?: ""}")
             BridgeHub.send(Msg.AffirmResult(a.id, choice, label, status, detail))
             io.github.atuynee.musebridge.session.SessionController.note(app, "affirm_$status", tr("session.affirmed", label ?: status))
         }
+        if (MuseAccessibilityService.instance != null && !settings.killSwitch) {
+            io.github.atuynee.musebridge.session.OptionCenter.addAffirm(app, a, onResult)
+            return
+        }
+        val shown = AffirmationOverlay.show(app, a, onResult)
         if (!shown) {
             BridgeHub.send(Msg.AffirmResult(a.id, null, null, "failed", "no overlay available (enable accessibility or overlay permission)"))
         }

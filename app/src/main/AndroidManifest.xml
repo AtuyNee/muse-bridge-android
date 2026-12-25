@@ -47,7 +47,14 @@
         <activity android:name=".ui.LayoutViewerActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ui.AllowlistActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".storyboard.StoryboardListActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".storyboard.KeyframeEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- Opened from the edge handle over another app: own task, so finishing returns to that app. -->
+        <activity android:name=".storyboard.KeyframeEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:taskAffinity="" android:excludeFromRecents="true" />
+        <activity android:name=".session.ComposeActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:taskAffinity="" android:excludeFromRecents="true" />
+        <activity android:name=".ui.SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ui.LibraryActivity" android:exported="false" />
+        <activity android:name=".record.TimelineActivity" android:exported="false" />
         <activity android:name=".teach.TeachActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".sandbox.PreviewSandboxActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".affirm.AffirmationTestActivity" android:exported="false" />
@@ -77,6 +84,9 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- Edge-handle notification actions (Show / Hide 5 min / Finish / Emergency stop); only our own PendingIntents. -->
+        <receiver android:name=".a11y.HandleActionReceiver" android:exported="false" />
 
         <service
             android:name=".bridge.BridgeService"
