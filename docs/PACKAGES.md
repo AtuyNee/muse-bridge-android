@@ -69,8 +69,13 @@ root. If the zip has a single top-level folder (GitHub archive zips do), it is s
 ```
 musebridge.json
 graph.json              the storyboard graph (steps, conditions, links), sanitized
-templates/<crop>.png    template crops referenced by steps
+templates/<crop>.png    template crops referenced by steps (`crop`, plus `alt_templates[].crop`)
 ```
+
+A step with several templates (imported TemplateMatch lists) carries an optional
+`"alt_templates": [{"crop": "<file>", "region": [l, t, r, b]}]` next to `crop`. The field is only
+written when a step has extra templates, so single-template graphs are byte-for-byte the old format;
+older app versions ignore it and use `crop` alone. A missing extra image is a WARN on import.
 
 Export removes the recorded full frames, "after" frames, the screen texts teach mode recorded
 (`recorded_texts`; backups keep them), scores, the version history, the install
@@ -103,7 +108,7 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 
 | MaaFramework | Muse Bridge | notes |
 |---|---|---|
-| `TemplateMatch` | keyframe step with template crop; `roi` → search area; `threshold` → step threshold | threshold clamped to 0.65–0.95; only the **first** template is used; matching runs on a downscaled grey raster (see limits) |
+| `TemplateMatch` | keyframe step with template crop; `roi` → search area; `threshold` → step threshold; a `template` list keeps up to 8 templates and the step scores as the **best** of them | threshold clamped to 0.65–0.95; the first `threshold` applies to every template (differing per-template values: WARN); more than 8 templates: the rest dropped (WARN); each missing image is a WARN, and only all images missing makes the step UNSUPPORTED; each template is a full extra match per frame; matching runs on a downscaled grey raster (see limits) |
 | `FeatureMatch` | same as TemplateMatch | approximation, reported as WARN |
 | `OCR` with `expected` | text condition on the **accessibility tree** | no on-device OCR: only works where the app exposes text (not games/canvas) |
 | `OCR` without `expected` | always recognised | WARN |
@@ -112,7 +117,7 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 | `inverse: true` | "keyframe/text/colour gone" condition | |
 | `Click` (self / fixed `target`) | tap centre / tap point | `target` naming another node uses this node's box (WARN) |
 | `LongPress` | hold, `duration` | |
-| `Swipe` with fixed `begin`/`end` | swipe, `duration` | `begin` from the recognition box is allowed; `end` must be fixed |
+| `Swipe` with fixed `begin`/`end` | swipe, `duration`, `begin_offset` / `end_offset` (`[x, y, w, h]`, as MaaFramework) | `begin` from the recognition box is allowed (`begin_offset` moves it with the box); `end` must be fixed; `target_offset` is not a Swipe field and is ignored (WARN); offsets past the screen edge are clamped (WARN) |
 | `MultiSwipe` | one gesture of up to 10 straight strokes; per swipe `begin` (default: the recognition box), fixed `end`, `begin_offset`/`end_offset`, `duration` (default 200), `starting` (default 0) | strokes overlapping in time are several fingers at once (INFO); everything must end within 10 s; `end_hold` ignored (WARN); `only_hover`, multi-point `end`, > 10 strokes, bad numbers are UNSUPPORTED |
 | `Key` / `ClickKey` 3, 4, 187, 83 | Home, Back, Recents (APP_SWITCH), open notifications (NOTIFICATION; opens, does not toggle) | accessibility global actions; only the first code of a list is pressed (WARN); other key codes unsupported |
 | `InputText` | set text on the focused field | |
@@ -175,7 +180,7 @@ musebridge.json                 manifest, kind "backup" (always sealed with file
 settings.json                   daemon host/port, device label, pause, allowlist, ADB notes (no token)
 token.enc.json                  only when "Include pairing token" was ticked
 storyboards/<id>/graph.json     every storyboard (keyframe, teach-mode and installed modes) with full version history
-storyboards/<id>/*.png|jpg      template crops and recorded frames
+storyboards/<id>/*.png|jpg      template crops (incl. `<step>_altN.png` extra templates) and recorded frames
 packages/installed.json         installed-package metadata
 ```
 

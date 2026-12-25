@@ -16,6 +16,7 @@ import java.io.FileOutputStream
  * Storyboards live in app-private storage:
  *   files/storyboards/<id>/graph.json      current graph + version history (GraphHistory JSON)
  *   files/storyboards/<id>/<step>_crop.png  masked crop (transparent outside the polygon)
+ *   files/storyboards/<id>/<step>_altN.png  extra templates of installed multi-template steps
  *   files/storyboards/<id>/<step>_frame.jpg full frame at capture time (downscaled)
  *   files/storyboards/<id>/<step>_after.jpg frame after the action (teach mode)
  * Writes go to a temp file first and are renamed, so a crash never leaves half a graph.
@@ -174,9 +175,20 @@ class StoryboardStore(ctx: Context) {
         return BitmapFactory.decodeFile(f.absolutePath)
     }
 
+    /**
+     * The step's matching template; extra templates ([Step.altTemplates]) become
+     * [Template.alternates] so matching scores the best of them. Missing image files are skipped;
+     * if only alternates are readable the first of them stands in. Null when no image is readable.
+     */
     fun template(graphId: String, step: Step): Template? {
-        val crop = loadBitmap(graphId, step.cropFile) ?: return null
-        return BitmapUtil.templateFrom(crop, step.region, step.text, step.roi)
+        val all = buildList {
+            loadBitmap(graphId, step.cropFile)?.let { add(BitmapUtil.templateFrom(it, step.region, step.text, step.roi)) }
+            for (alt in step.altTemplates) {
+                loadBitmap(graphId, alt.cropFile)?.let { add(BitmapUtil.templateFrom(it, alt.region, step.text, step.roi)) }
+            }
+        }
+        if (all.isEmpty()) return null
+        return all[0].copy(alternates = all.drop(1))
     }
 
     private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9_.-]"), "_")

@@ -25,6 +25,24 @@ enum class Instruction(val wire: String, val label: String) {
     }
 }
 
+/**
+ * An extra template image of a step (MaaFramework TemplateMatch with several templates).
+ * [cropFile] is the stored image in the storyboard folder, [region] where it sits on the
+ * reference frame (its own size; the step polygon describes the first template).
+ */
+data class AltTemplate(val cropFile: String, val region: NRect) {
+    fun toJson(): Map<String, Any?> = linkedMapOf("crop" to cropFile, "region" to region.toJson())
+
+    companion object {
+        fun fromJson(any: Any?): AltTemplate? {
+            val o = asObj(any) ?: return null
+            val crop = o.strOrNull("crop")?.takeIf { it.isNotBlank() } ?: return null
+            val region = NRect.fromJson(o["region"]) ?: return null
+            return AltTemplate(crop, region)
+        }
+    }
+}
+
 data class Step(
     val id: String,
     val name: String,
@@ -49,7 +67,9 @@ data class Step(
     /** Free note shown in the sandbox, e.g. "UNSUPPORTED: recognition Custom" for imported nodes. */
     val note: String? = null,
     /** Accessibility texts teach mode saw before/after the step (null: not recorded, e.g. older storyboards). */
-    val recordedTexts: RecordedTexts? = null
+    val recordedTexts: RecordedTexts? = null,
+    /** Further templates besides [cropFile]; the step is recognized by the best-scoring one. */
+    val altTemplates: List<AltTemplate> = emptyList()
 ) {
     val region: NRect get() = Polygon.bounds(polygon)
 
@@ -67,7 +87,10 @@ data class Step(
         Instruction.WAIT_APPEAR, Instruction.WAIT_DISAPPEAR, Instruction.NEVER_TAP, Instruction.ASK_USER -> null
     }
 
-    /** `recorded_texts` is written only when present, so older steps serialize exactly as before. */
+    /**
+     * `recorded_texts` and `alt_templates` are written only when present, so older steps
+     * serialize exactly as before (and older app versions simply ignore the extra templates).
+     */
     fun toJson(): Map<String, Any?> = linkedMapOf<String, Any?>(
         "id" to id,
         "name" to name,
@@ -86,7 +109,10 @@ data class Step(
         "created_ms" to createdAtMs,
         "roi" to roi?.toJson(),
         "note" to note
-    ).also { m -> recordedTexts?.let { m["recorded_texts"] = it.toJson() } }
+    ).also { m ->
+        recordedTexts?.let { m["recorded_texts"] = it.toJson() }
+        if (altTemplates.isNotEmpty()) m["alt_templates"] = altTemplates.map { it.toJson() }
+    }
 
     companion object {
         fun fromJson(o: JObj): Step = Step(
@@ -107,7 +133,8 @@ data class Step(
             createdAtMs = o.long("created_ms", 0),
             roi = NRect.fromJson(o["roi"]),
             note = o.strOrNull("note"),
-            recordedTexts = RecordedTexts.fromJson(o["recorded_texts"])
+            recordedTexts = RecordedTexts.fromJson(o["recorded_texts"]),
+            altTemplates = o.list("alt_templates").mapNotNull { AltTemplate.fromJson(it) }
         )
 
         /** Sensible default pre/post conditions for an instruction. */

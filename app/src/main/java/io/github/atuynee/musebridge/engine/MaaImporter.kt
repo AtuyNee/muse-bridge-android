@@ -6,8 +6,18 @@ data class ImportNote(val level: ReportLevel, val node: String?, val message: St
     fun line(): String = level.name + (node?.let { " [$it]" } ?: "") + ": " + message
 }
 
-/** One imported mode: a storyboard graph plus, per step id, the template image path (relative to `image/`). */
-data class ImportedMode(val graph: StoryboardGraph, val templates: Map<String, String>)
+/** An extra template of a step before install: image [path] and where it sits on the reference frame. */
+data class AltSource(val path: String, val region: NRect)
+
+/**
+ * One imported mode: a storyboard graph plus, per step id, the template image path (relative to
+ * `image/`) and any further templates ([alternates]; TemplateMatch with a template list).
+ */
+data class ImportedMode(
+    val graph: StoryboardGraph,
+    val templates: Map<String, String>,
+    val alternates: Map<String, List<AltSource>> = emptyMap()
+)
 
 data class MaaImportResult(val modes: List<ImportedMode>, val notes: List<ImportNote>) {
     val unsupported: Int get() = notes.count { it.level == ReportLevel.UNSUPPORTED }
@@ -26,6 +36,9 @@ data class MaaImportResult(val modes: List<ImportedMode>, val notes: List<Import
  */
 object MaaImporter {
     const val MAX_NODES_PER_MODE = 500
+
+    /** Templates kept per TemplateMatch step; each one is a full extra match per frame. */
+    const val MAX_TEMPLATES_PER_STEP = 8
 
     /**
      * Android key codes (as MaaFramework's ADB controller sends them) that an accessibility global
@@ -110,13 +123,15 @@ object MaaImporter {
             val ids = order.mapIndexed { i, n -> n to "n$i" }.toMap()
             val steps = mutableListOf<Step>()
             val templates = mutableMapOf<String, String>()
+            val alternates = mutableMapOf<String, List<AltSource>>()
             val links = mutableListOf<GraphLink>()
             for (name in order) {
                 val def = nodes.getValue(name)
                 val id = ids.getValue(name)
-                val (step, tpl) = convert(name, def, id, resolution, templateSize, notes, nowMs)
+                val (step, tpl, alts) = convert(name, def, id, resolution, templateSize, notes, nowMs)
                 steps.add(step)
                 if (tpl != null) templates[id] = tpl
+                if (alts.isNotEmpty()) alternates[id] = alts
                 if (step.note?.startsWith("StopTask") == true) continue
                 for ((key, kind) in LIST_KINDS) {
                     for (raw in names(def[key])) {
@@ -138,7 +153,7 @@ object MaaImporter {
                 createdAtMs = nowMs,
                 updatedAtMs = nowMs
             )
-            modes.add(ImportedMode(graph, templates))
+            modes.add(ImportedMode(graph, templates, alternates))
             globalNotes.addAll(notes.filter { it.level != ReportLevel.INFO })
         }
         return MaaImportResult(modes, globalNotes.distinct())
@@ -214,12 +229,22 @@ object MaaImporter {
         }
     }
 
-    private fun offset(r: NRect, v: Any?, res: Pair<Int, Int>): NRect {
+    /**
+     * Applies a MaaFramework `[x, y, w, h]` offset to [r] and clamps to the screen like every other
+     * coordinate; [onClamp] runs when the offset pushed the box past a screen edge.
+     */
+    internal fun offset(r: NRect, v: Any?, res: Pair<Int, Int>, onClamp: () -> Unit = {}): NRect {
         val l = (v as? List<*>)?.mapNotNull { (it as? Number)?.toDouble() } ?: return r
         if (l.size != 4) return r
         val (w, h) = res.first.toDouble() to res.second.toDouble()
-        return NRect(r.left + l[0] / w, r.top + l[1] / h, r.right + (l[0] + l[2]) / w, r.bottom + (l[1] + l[3]) / h).clamped()
+        val raw = NRect(r.left + l[0] / w, r.top + l[1] / h, r.right + (l[0] + l[2]) / w, r.bottom + (l[1] + l[3]) / h)
+        val c = raw.clamped()
+        if (c != raw) onClamp()
+        return c
     }
+
+    private fun clampNote(notes: MutableList<ImportNote>, name: String, what: String, key: String) =
+        notes.add(ImportNote(ReportLevel.WARN, name, "$what $key moves the point off-screen; clamped to the screen edge"))
 
     private sealed class Target {
         data object Self : Target()
@@ -228,7 +253,7 @@ object MaaImporter {
 
     private fun target(
         v: Any?, def: JObj, name: String, res: Pair<Int, Int>, notes: MutableList<ImportNote>, what: String,
-        offsetV: Any? = param(def, "action", "target_offset")
+        offsetV: Any? = param(def, "action", "target_offset"), offsetKey: String = "target_offset"
     ): Target {
         if (v == null || v == true) return Target.Self
         if (v is String) {
@@ -236,7 +261,7 @@ object MaaImporter {
             return Target.Self
         }
         val r = rect(v, res) ?: return Target.Self
-        return Target.Fixed(offset(r, offsetV, res))
+        return Target.Fixed(offset(r, offsetV, res) { clampNote(notes, name, what, offsetKey) })
     }
 
     /** `[c…]` or `[[c…], …]` with [n] channels → list of tuples; null when the shape is anything else. */
@@ -353,12 +378,12 @@ object MaaImporter {
             if (start + dur > Action.MultiSwipe.MAX_TOTAL_MS) {
                 return null to "MultiSwipe swipe $n ends at ${start + dur}ms (at most ${Action.MultiSwipe.MAX_TOTAL_MS}ms)"
             }
-            val bt = target(sw["begin"], def, name, res, notes, "MultiSwipe swipe $n begin", sw["begin_offset"])
+            val bt = target(sw["begin"], def, name, res, notes, "MultiSwipe swipe $n begin", sw["begin_offset"], "begin_offset")
             val b = when (bt) {
                 is Target.Fixed -> bt.r.centerX to bt.r.centerY
                 Target.Self -> self.also { onSelfBegin("swipe $n begin") }
             }
-            val et = target(sw["end"], def, name, res, notes, "MultiSwipe swipe $n end", sw["end_offset"])
+            val et = target(sw["end"], def, name, res, notes, "MultiSwipe swipe $n end", sw["end_offset"], "end_offset")
             if (et !is Target.Fixed) return null to "MultiSwipe swipe $n without a fixed end point"
             if (((sw["end_hold"] as? Number)?.toLong() ?: 0L) > 0) {
                 notes.add(ImportNote(ReportLevel.WARN, name, "MultiSwipe swipe $n end_hold ignored: the finger lifts at the end of the stroke"))
@@ -371,10 +396,19 @@ object MaaImporter {
         return Action.MultiSwipe(strokes) to null
     }
 
+    /** TemplateMatch `template`: a path or a list of paths; anything else contributes nothing. */
+    internal fun templateList(v: Any?): List<String> = when (v) {
+        is String -> listOf(v)
+        is List<*> -> v.filterIsInstance<String>()
+        else -> emptyList()
+    }
+
+    private data class Converted(val step: Step, val template: String?, val alternates: List<AltSource>)
+
     private fun convert(
         name: String, def: JObj, id: String, res: Pair<Int, Int>,
         templateSize: (String) -> Pair<Int, Int>?, notes: MutableList<ImportNote>, nowMs: Long
-    ): Pair<Step, String?> {
+    ): Converted {
         val rec = typeOf(def["recognition"], "DirectHit")
         val act = typeOf(def["action"], "DoNothing")
         val inverse = def["inverse"] == true
@@ -388,6 +422,7 @@ object MaaImporter {
         var text: String? = null
         var threshold = RiskTier.NAVIGATION.threshold
         var template: String? = null
+        var alternates: List<AltSource> = emptyList()
         val pre = mutableListOf<WaitCondition>()
         val problems = mutableListOf<String>()
 
@@ -395,17 +430,40 @@ object MaaImporter {
             "TemplateMatch", "FeatureMatch" -> {
                 if (rec == "FeatureMatch") notes.add(ImportNote(ReportLevel.WARN, name, "FeatureMatch approximated with masked template match"))
                 val tpls = param(def, "recognition", "template")
-                val t = first(tpls) as? String
-                if (tpls is List<*> && tpls.size > 1) notes.add(ImportNote(ReportLevel.WARN, name, "${tpls.size} templates; only the first is used"))
-                val size = t?.let(templateSize)
-                if (t == null || size == null) {
-                    problems.add("template image ${t ?: "(none)"} missing")
+                val all = templateList(tpls)
+                if (tpls is List<*> && all.size < tpls.size) {
+                    notes.add(ImportNote(ReportLevel.WARN, name, "${tpls.size - all.size} template entr(ies) are not paths; ignored"))
+                }
+                if (all.size > MAX_TEMPLATES_PER_STEP) {
+                    notes.add(ImportNote(ReportLevel.WARN, name, "${all.size} templates; only the first $MAX_TEMPLATES_PER_STEP are used " +
+                        "(each template is one more match per frame)"))
+                }
+                val listed = all.take(MAX_TEMPLATES_PER_STEP)
+                val usable = listed.mapNotNull { t -> templateSize(t)?.let { t to it } }
+                val missing = listed.filter { t -> usable.none { it.first == t } }
+                if (usable.isEmpty()) {
+                    problems.add("template image ${if (listed.isEmpty()) "(none)" else listed.joinToString()} missing")
                 } else {
-                    template = t
-                    val nw = size.first.toDouble() / res.first
-                    val nh = size.second.toDouble() / res.second
-                    polygon = Polygon.rect(NRect(area.left, area.top, minOf(1.0, area.left + nw), minOf(1.0, area.top + nh)))
+                    missing.forEach {
+                        notes.add(ImportNote(ReportLevel.WARN, name, "template image $it missing; recognized with the other ${usable.size} template(s)"))
+                    }
+                    fun box(size: Pair<Int, Int>): NRect {
+                        val nw = size.first.toDouble() / res.first
+                        val nh = size.second.toDouble() / res.second
+                        return NRect(area.left, area.top, minOf(1.0, area.left + nw), minOf(1.0, area.top + nh))
+                    }
+                    template = usable[0].first
+                    polygon = Polygon.rect(box(usable[0].second))
+                    alternates = usable.drop(1).map { AltSource(it.first, box(it.second)) }
+                    if (alternates.isNotEmpty()) {
+                        notes.add(ImportNote(ReportLevel.INFO, name, "${usable.size} templates: the best-scoring one recognizes the step " +
+                            "(matching cost grows with each template)"))
+                    }
                     searchRoi = area
+                    val thresholds = (param(def, "recognition", "threshold") as? List<*>)?.mapNotNull { (it as? Number)?.toDouble() }
+                    if (alternates.isNotEmpty() && thresholds != null && thresholds.distinct().size > 1) {
+                        notes.add(ImportNote(ReportLevel.WARN, name, "per-template thresholds; the first (${thresholds.first()}) applies to every template"))
+                    }
                     val mt = (first(param(def, "recognition", "threshold")) as? Number)?.toDouble() ?: 0.7
                     threshold = mt.coerceIn(RiskTier.NAVIGATION.threshold, 0.95)
                     pre.add(if (inverse) WaitCondition.KeyframeGone(id) else WaitCondition.KeyframeVisible(id, threshold))
@@ -468,10 +526,18 @@ object MaaImporter {
             }
             "Swipe" -> {
                 instruction = Instruction.SWIPE
-                val bt = target(param(def, "action", "begin"), def, name, res, notes, "swipe begin")
+                // MaaFramework moves swipe points with begin_offset / end_offset; target_offset
+                // belongs to Click / LongPress.
+                if (param(def, "action", "target_offset") != null) {
+                    notes.add(ImportNote(ReportLevel.WARN, name, "target_offset is not a Swipe field (use begin_offset / end_offset); ignored"))
+                }
+                val beginOffset = param(def, "action", "begin_offset")
+                val bt = target(param(def, "action", "begin"), def, name, res, notes, "swipe begin", beginOffset, "begin_offset")
                 colorSelf(bt, "swipe begin")
-                val b = point(bt) ?: (Polygon.bounds(polygon).centerX to Polygon.bounds(polygon).centerY)
-                val e = point(target(param(def, "action", "end"), def, name, res, notes, "swipe end"))
+                // Begin on the recognition box: the offset moves with the box (runs shift it by the match drift).
+                val b = point(bt) ?: offset(Polygon.bounds(polygon), beginOffset, res) { clampNote(notes, name, "swipe begin", "begin_offset") }
+                    .let { it.centerX to it.centerY }
+                val e = point(target(param(def, "action", "end"), def, name, res, notes, "swipe end", param(def, "action", "end_offset"), "end_offset"))
                 if (e == null) problems.add("swipe without a fixed end point") else {
                     gesture = Action.Swipe(b.first, b.second, e.first, e.second,
                         ((param(def, "action", "duration") as? Number)?.toLong() ?: 200L).coerceIn(1, 10_000))
@@ -539,7 +605,7 @@ object MaaImporter {
             roi = searchRoi,
             note = note
         )
-        return step to template
+        return Converted(step, template, alternates)
     }
 
     /** MaaFramework allows // comments in pipeline JSON; strip them outside strings. */

@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.AltSource
+import io.github.atuynee.musebridge.engine.AltTemplate
 import io.github.atuynee.musebridge.engine.ImportNote
 import io.github.atuynee.musebridge.engine.ImportedMode
 import io.github.atuynee.musebridge.engine.Json
@@ -15,6 +17,7 @@ import io.github.atuynee.musebridge.engine.PackageManifest
 import io.github.atuynee.musebridge.engine.PackageSafety
 import io.github.atuynee.musebridge.engine.PackageUrls
 import io.github.atuynee.musebridge.engine.PackageVerifier
+import io.github.atuynee.musebridge.engine.Polygon
 import io.github.atuynee.musebridge.engine.ReportLevel
 import io.github.atuynee.musebridge.engine.StoryboardGraph
 import io.github.atuynee.musebridge.engine.VerifyResult
@@ -176,13 +179,23 @@ object PackageInstaller {
         if (sensitive.isNotEmpty()) throw IllegalArgumentException("refusing package: it contains credential-like fields (${sensitive.take(3).joinToString()})")
         val graph = StoryboardGraph.fromJson(io.github.atuynee.musebridge.engine.asObj(parsed) ?: throw IllegalArgumentException("graph.json is not an object"))
         val templates = mutableMapOf<String, String>()
+        val alternates = mutableMapOf<String, List<AltSource>>()
         for (s in graph.steps) {
+            val alts = s.altTemplates.mapNotNull { a ->
+                val path = "templates/${a.cropFile}"
+                if (files.containsKey(path)) AltSource(path, a.region) else {
+                    notes.add(ImportNote(ReportLevel.WARN, s.name, "extra template $path missing; ignored"))
+                    null
+                }
+            }
+            if (alts.isNotEmpty()) alternates[s.id] = alts
             val crop = s.cropFile ?: continue
             val path = "templates/$crop"
             if (files.containsKey(path)) templates[s.id] = path
+            else if (alts.isNotEmpty()) notes.add(ImportNote(ReportLevel.WARN, s.name, "template $path missing; its first extra template stands in"))
             else notes.add(ImportNote(ReportLevel.WARN, s.name, "template $path missing; step will rely on text only"))
         }
-        return ImportedMode(graph, templates)
+        return ImportedMode(graph, templates, alternates)
     }
 
     /** Finds pipeline bundles (JSON files under a "pipeline" folder) and their image folders. */
@@ -239,7 +252,13 @@ object PackageInstaller {
         }
         val result = MaaImporter.import(nodes, entries, m.resolution, size, System.currentTimeMillis(), "tmp")
         notes.addAll(result.notes)
-        return result.modes.map { mode -> mode.copy(templates = mode.templates.mapNotNull { (k, v) -> imagePath(v)?.let { k to it } }.toMap()) }
+        return result.modes.map { mode ->
+            mode.copy(
+                templates = mode.templates.mapNotNull { (k, v) -> imagePath(v)?.let { k to it } }.toMap(),
+                alternates = mode.alternates.mapValues { (_, l) -> l.mapNotNull { a -> imagePath(a.path)?.let { a.copy(path = it) } } }
+                    .filterValues { it.isNotEmpty() }
+            )
+        }
     }
 
     class Outcome(val packageId: String, val storyboards: List<StoryboardGraph>)
@@ -255,22 +274,15 @@ object PackageInstaller {
         p.modes.forEachIndexed { i, mode ->
             val gid = "${pkgId}_$i"
             val steps = mode.graph.steps.map { s ->
-                val path = mode.templates[s.id]
-                val bytes = path?.let { p.files[it] }
-                var crop: String? = null
-                if (bytes != null) {
-                    val name = "${s.id}_crop.png"
-                    if (path.endsWith(".png", true)) {
-                        store.writeFile(gid, name, bytes)
-                        crop = name
-                    } else {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
-                            store.saveBitmap(gid, name, bmp, png = true)
-                            crop = name
-                        }
-                    }
+                val crop = mode.templates[s.id]?.let { storeImage(store, gid, "${s.id}_crop.png", it, p.files) }
+                val alts = mode.alternates[s.id].orEmpty().mapIndexedNotNull { j, a ->
+                    storeImage(store, gid, "${s.id}_alt${j + 1}.png", a.path, p.files)?.let { AltTemplate(it, a.region) }
                 }
-                s.copy(cropFile = crop, frameFile = null, afterFile = null, lastScore = null)
+                val out = s.copy(cropFile = crop, altTemplates = alts, frameFile = null, afterFile = null, lastScore = null)
+                // First image unusable but extra templates are: the first of them becomes the step's template.
+                if (crop == null && alts.isNotEmpty()) {
+                    out.copy(cropFile = alts[0].cropFile, polygon = Polygon.rect(alts[0].region), altTemplates = alts.drop(1))
+                } else out
             }
             val extra = buildList {
                 add("INFO: installed from ${p.sourceLabel} (${p.verify.status.label})")
@@ -300,6 +312,14 @@ object PackageInstaller {
         ))
         BridgeHub.log("installed package ${p.manifest.name} ${p.manifest.version}: ${installed.size} mode(s)")
         return Outcome(pkgId, installed)
+    }
+
+    /** Writes a package image as a PNG template file; null when it is absent or cannot be decoded. */
+    private fun storeImage(store: StoryboardStore, gid: String, name: String, path: String, files: Map<String, ByteArray>): String? {
+        val bytes = files[path] ?: return null
+        if (path.endsWith(".png", true)) return store.writeFile(gid, name, bytes)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return store.saveBitmap(gid, name, bmp, png = true)
     }
 
     fun uninstall(ctx: Context, pkg: InstalledPackage) {

@@ -249,7 +249,7 @@ class PreviewSandboxActivity : Activity() {
         // Condition/action descriptions come from the engine and stay technical English.
         val details = buildString {
             append(tr("sbx.d_region", s.region.describe(), s.polygon.size) + "\n")
-            append(tr("sbx.d_captured", s.cropFile ?: "-", s.frameFile ?: "-", s.afterFile ?: "-") + "\n")
+            append(tr("sbx.d_captured", (s.cropFile ?: "-") + (if (s.altTemplates.isEmpty()) "" else " +${s.altTemplates.size}"), s.frameFile ?: "-", s.afterFile ?: "-") + "\n")
             append(tr("sbx.d_text", s.text ?: "-") + "\n")
             val rec = s.recordedTexts
             append((if (rec == null) tr("sbx.d_rec_none")
@@ -408,7 +408,8 @@ class PreviewSandboxActivity : Activity() {
                 // With recorded texts the text part is scored like a live run; older recordings
                 // carry none, so their text is dropped and only checked live.
                 val rec = s.recordedTexts
-                fun withText(t: Template, texts: List<TextNode>?) = if (texts == null) t.copy(text = null) else t
+                fun withText(t: Template, texts: List<TextNode>?): Template =
+                    if (texts == null) t.copy(text = null, alternates = t.alternates.map { it.copy(text = null) }) else t
                 val tpl = store.template(id, s)
                 val frame = store.loadBitmap(id, s.frameFile)
                 if (tpl == null || frame == null) {

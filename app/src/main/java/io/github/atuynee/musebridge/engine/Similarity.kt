@@ -30,7 +30,13 @@ data class Template(
      * When set, the template may appear anywhere inside this area (e.g. a MaaFramework `roi`);
      * position then scores 1.0 inside the area. When null, search is [region] ± the engine margin.
      */
-    val searchArea: NRect? = null
+    val searchArea: NRect? = null,
+    /**
+     * Further templates of the same step (MaaFramework TemplateMatch with a template list).
+     * [SimilarityEngine.match] scores each and returns the best, so every consumer (conditions,
+     * runner, sandbox, shadow, daemon waits) sees one score per step. Alternates have none of their own.
+     */
+    val alternates: List<Template> = emptyList()
 )
 
 data class SimilarityWeights(
@@ -105,10 +111,32 @@ class SimilarityEngine(
         }
 
         private fun bigrams(s: String): List<String> = (0 until s.length - 1).map { s.substring(it, it + 2) }
+
+        /**
+         * Best result across a step's templates: highest score; ties keep the earlier template
+         * (the first template wins over alternates that score the same).
+         */
+        fun best(results: List<MatchResult>): MatchResult {
+            require(results.isNotEmpty()) { "no match results" }
+            var b = results[0]
+            for (r in results) if (r.score > b.score) b = r
+            return b
+        }
     }
 
+    /**
+     * Scores [t] and each of its [Template.alternates] and returns the best. [MatchResult.matchedRegion]
+     * is where the winning template was found (its own size), so taps on the recognition box
+     * land on the centre of whichever template matched. Cost grows linearly with the template count.
+     */
     fun match(t: Template, frame: Raster, texts: List<TextNode> = emptyList()): MatchResult {
         val f = frame.scaledToWidth(workWidth)
+        if (t.alternates.isEmpty()) return matchOne(t, f, texts)
+        return best((listOf(t) + t.alternates).map { matchOne(it, f, texts) })
+    }
+
+    /** [f] is the frame already scaled to the work width. */
+    private fun matchOne(t: Template, f: Raster, texts: List<TextNode>): MatchResult {
         val fw = f.width
         val fh = f.height
         val tw = Math.round(t.region.width * fw).toInt().coerceIn(3, fw)

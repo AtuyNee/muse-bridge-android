@@ -118,7 +118,12 @@ class MaaImporterTest {
         assertEquals(300L, swipe.durationMs)
         assertEquals(Action.SetText("hello"), s.getValue("Type").plannedAction())
         val lines = r.notes.map { it.line() }
-        assertTrue(lines.any { it.contains("only the first is used") })
+        // Both templates are kept now: the second becomes an alternate of the step.
+        val mode = r.modes.single()
+        val scrollId = s.getValue("Scroll").id
+        assertEquals("a.png", mode.templates[scrollId])
+        assertEquals(listOf("b.png"), mode.alternates.getValue(scrollId).map { it.path })
+        assertTrue(mode.graph.report.any { it.startsWith("INFO [Scroll]") && it.contains("best-scoring") })
         assertTrue(lines.any { it.contains("JumpBack") })
         assertTrue(lines.any { it.startsWith("ERROR") && it.contains("Missing") })
     }

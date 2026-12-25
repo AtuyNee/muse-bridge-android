@@ -49,8 +49,9 @@ object ShareExporter {
         require(sensitive.isEmpty()) { "refusing to export credential-like fields: ${sensitive.joinToString()}" }
         files["graph.json"] = graphJson.toByteArray(Charsets.UTF_8)
         for (s in g.steps) {
-            val crop = s.cropFile ?: continue
-            store.readFile(graphId, crop)?.let { files["templates/$crop"] = it }
+            for (crop in listOfNotNull(s.cropFile) + s.altTemplates.map { it.cropFile }) {
+                store.readFile(graphId, crop)?.let { files["templates/$crop"] = it }
+            }
         }
         val manifest = PackageManifest(
             kind = PackageManifest.KIND_SHARE,
