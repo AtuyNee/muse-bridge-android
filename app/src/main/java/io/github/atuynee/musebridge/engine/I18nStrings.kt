@@ -218,6 +218,8 @@ internal object I18nStrings {
         "capture.sb_msg" to "Open the screen to mark, then press CAPTURE KEYFRAME.",
         "capture.sb_btn" to "CAPTURE KEYFRAME",
         "capture.failed" to "Failed: {0} — try again.",
+        "capture.captured" to "Captured from {0}. Open the editor to mark the region.",
+        "capture.open_editor" to "OPEN EDITOR",
 
         // --- keyframe editor ------------------------------------------------------------------------
         "kf.not_found" to "Storyboard not found",
@@ -882,6 +884,8 @@ internal object I18nStrings {
         "capture.sb_msg" to "Buka layar yang mau ditandai, lalu tekan TANGKAP KEYFRAME.",
         "capture.sb_btn" to "TANGKAP KEYFRAME",
         "capture.failed" to "Gagal: {0} — coba lagi.",
+        "capture.captured" to "Tertangkap dari {0}. Buka editor untuk menandai wilayahnya.",
+        "capture.open_editor" to "BUKA EDITOR",
 
         // --- editor keyframe ------------------------------------------------------------------------
         "kf.not_found" to "Storyboard tidak ditemukan",

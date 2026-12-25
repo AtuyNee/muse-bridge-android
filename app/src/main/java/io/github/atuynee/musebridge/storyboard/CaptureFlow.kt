@@ -76,13 +76,23 @@ object CaptureFlow {
                     return@capture
                 }
                 val cap = saveCapture(svc, bmp)
-                p.hide()
-                panel = null
-                svc.startActivity(
-                    Intent(svc, KeyframeEditorActivity::class.java)
-                        .putExtra(KeyframeEditorActivity.EXTRA_STORYBOARD, storyboardId)
-                        .putExtra(KeyframeEditorActivity.EXTRA_MODE, KeyframeEditorActivity.MODE_CAPTURE)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // MIUI may block starting the editor from this background callback. Keep the
+                // panel up and let the user's tap open it instead.
+                p.setMessage(tr("capture.captured", cap.pkg))
+                val cancel = tr("common.cancel")
+                p.setButtons(
+                    tr("capture.open_editor") to {
+                        p.hide()
+                        panel = null
+                        svc.startActivity(
+                            Intent(svc, KeyframeEditorActivity::class.java)
+                                .putExtra(KeyframeEditorActivity.EXTRA_STORYBOARD, storyboardId)
+                                .putExtra(KeyframeEditorActivity.EXTRA_MODE, KeyframeEditorActivity.MODE_CAPTURE)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                        )
+                    },
+                    cancel to { p.hide(); panel = null },
+                    quiet = setOf(cancel)
                 )
                 BridgeHub.log("keyframe captured from ${cap.pkg}")
             }
