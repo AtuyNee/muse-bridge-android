@@ -12,6 +12,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -272,6 +273,9 @@ object Flat {
                 else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
             if (!multiLine) isSingleLine = true
+            // setSingleLine() installs SingleLineTransformationMethod, replacing the password mask that
+            // inputType set (shows plain text on some ROMs, e.g. MIUI). Apply the mask explicitly, last.
+            if (password) transformationMethod = PasswordTransformationMethod.getInstance()
             layoutParams = blockParams(ctx, 4)
         }
 
