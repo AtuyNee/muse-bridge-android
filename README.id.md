@@ -7,11 +7,33 @@ berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat 
 karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
 menyetujui aksi dengan satu ketukan.
 
-> **Status: MVP + checkpoint desain ulang 0.2.0.** CI membangun APK debug dan menjalankan tes unit
+> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.1).** CI membangun APK debug dan menjalankan tes unit
 > engine dan daemon. Belum ada yang **diverifikasi di perangkat nyata**. Masih ada bagian yang
 > kasar. Lihat "Belum ada" di bawah.
 
 *Tangkapan layar: placeholder. Akan ditambahkan setelah aplikasi dijalankan di perangkat.*
+
+## 0.2.1: hasil setelah memilih
+
+Sebelum 0.2.1, mengetuk pilihan yang bisa dijalankan menutup rel, dan pegangan tepi bisa langsung
+hilang bila tidak ada hal lain yang tertunda, tanpa tanda apa yang terjadi. Sekarang, setelah
+pilihan apa pun:
+
+- Rel tertutup. Tab melebar menjadi strip hasil kecil berisi glyph, satu kata status singkat, dan label pilihan.
+  - **◌ Berjalan…** selama rencananya masih berjalan (tidak pernah centang sebelum selesai).
+  - **✓ Selesai** bila rencananya benar-benar berjalan sampai akhir.
+  - **↩ Dijawab** untuk pilihan yang hanya jawaban (tidak ada yang dijalankan di ponsel).
+  - **✕ Tidak jalan** bila pilihan ditolak (kedaluwarsa, berhenti darurat, pilihan tidak valid) atau rencananya gagal, diblokir, dijeda, kedaluwarsa, atau dibatalkan.
+- Strip bertahan sekitar 8 dtk (12 dtk untuk kegagalan). Setelah itu pegangan hilang bila tidak ada sesi, rekaman, opsi, atau pesan belum dibaca; bila masih ada, pegangan kembali ke tab biasa.
+- **Ketuk** strip untuk membuka rel. Rel menampilkan kalimat hasil lengkap, hingga tiga hasil sebelumnya, **Tutup hasil**, dan seperti biasa **Sembunyikan 5 mnt** serta **Selesai**.
+- **Selesai** dan **Sembunyikan** selalu menang. Hasil dari sebelum Selesai tidak pernah memunculkan pegangan lagi, walau rencananya baru selesai belakangan.
+- Saat keyboard terbuka, tab tetap glyph 40dp (tanpa strip). Tab tetap tidak bisa difokus dan tanpa input teks. Di atas Muse Bridge sendiri dan UI sistem, pegangan tetap tersembunyi seperti sebelumnya.
+- Notifikasi pegangan hanya dipasang selama rencana masih **berjalan**, bukan untuk hasil singkat yang sudah selesai.
+- Pilihan yang bisa dicoba lagi (dijeda, app tidak diizinkan, layar berubah) tetap menampilkan catatan di kartu opsi seperti sebelumnya.
+- **Waktu habis.** Opsi siap yang bisa dijalankan (dari perintah daemon `options`, pesan Muse dengan opsi yang bisa dijalankan, atau `affirm` versi lama) yang kedaluwarsa tanpa diketuk **tidak menjalankan apa pun**. Strip lalu menampilkan **✕ Waktu habis** sekitar 12 dtk. Pertanyaan yang hanya jawaban, opsi yang Anda tolak dengan *Nanti saja*, dan opsi ulang lokal kedaluwarsa tanpa tanda. Opsi yang datang sebelum **Selesai** atau berhenti darurat tidak pernah memunculkan pegangan lagi saat kedaluwarsa belakangan. Pilihan yang sedang berjalan tidak pernah dilaporkan sebagai waktu habis.
+- **Selesai perlu dua ketukan.** Di rel, ketukan pertama pada **Selesai** mengubahnya menjadi **Ketuk lagi untuk selesai**, dan ketukan kedua dalam 3 dtk mengakhiri sesi. Ketukan dalam 0,4 dtk pertama setelah rel terbuka diabaikan. Jadi ketukan nyasar di samping tab tidak bisa mengakhiri sesi.
+- **Seret lebih aman.** Selama diseret, tab tetap di dalam layar (di bawah bilah status, di atas area gestur dan keyboard). Melepas di mana pun, bahkan di sisi layar seberang, membuatnya menempel ke tepi terdekat dan posisinya disimpan. Bila sistem membatalkan sentuhan di tengah seretan, tab tetap menempel dan disimpan. Timer tekan lama yang terlambat tidak membuka menu darurat di tengah seretan. Menyeret menutup rel atau menu yang terbuka lebih dulu. Bila strip hasil habis waktunya di tengah seretan, tab tidak dilepas sampai jari diangkat.
+- **Formulir pairing.** Di Pengaturan, setiap kolom punya label yang terlihat di atasnya, bukan hanya petunjuk. **Label perangkat (bukan rahasia)** ada sebelum **Token pairing (rahasia)**, yang diberi jarak di bawahnya. Token selalu disamarkan, tidak pernah ditawarkan ke isi otomatis, dan tidak dipelajari keyboard. Label dibatasi 40 karakter. **Simpan pengaturan** menolak label yang berisi token atau tampak seperti token (string hex atau gaya base64 yang panjang): kolom label dikembalikan dan ada pesan. Nilai token tidak pernah dicatat atau ditampilkan.
 
 ## Checkpoint desain ulang 0.2.0 (apa yang berubah)
 
@@ -123,6 +145,27 @@ Kebutuhan: **JDK 17** dan **Android SDK** dengan platform 36 (atur `ANDROID_HOME
 ./gradlew :app:testDebugUnitTest      # unit test JVM untuk engine
 python3 -m unittest -v server/test_bridge_daemon.py
 ```
+
+**Penandatanganan debug yang persisten (maintainer yang menguji di ponsel nyata).** Secara bawaan,
+APK debug ditandatangani dengan `~/.android/debug.keystore` milik mesin build. Jika berkas itu tidak
+disimpan (VM baru, container, runner CI), setiap lingkungan menandatangani dengan kunci berbeda, dan
+Android menolak `adb install -r` di atas build yang sudah terpasang
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`); satu-satunya jalan keluar adalah uninstall, yang menghapus data
+aplikasi. Agar tanda tangan debug tetap sama, arahkan build ke keystore di path absolut yang persisten
+**di luar repo**:
+
+```sh
+export MUSE_BRIDGE_DEBUG_KEYSTORE=/path/di/luar/repo/muse-bridge-debug.keystore
+# atau: ./gradlew -PmuseBridgeDebugKeystore=/path/... :app:assembleDebug
+```
+
+Override opsional (properti Gradle / variabel lingkungan, bawaannya nilai debug Android standar):
+`museBridgeDebugStorePassword` / `MUSE_BRIDGE_DEBUG_STORE_PASSWORD` (`android`),
+`museBridgeDebugKeyAlias` / `MUSE_BRIDGE_DEBUG_KEY_ALIAS` (`androiddebugkey`),
+`museBridgeDebugKeyPassword` / `MUSE_BRIDGE_DEBUG_KEY_PASSWORD` (`android`). Properti Gradle
+didahulukan daripada variabel lingkungan. Build tidak membuat keystore; jika path tidak ada,
+penandatanganan gagal. Jika tidak diatur, bawaan AGP yang dipakai, sehingga CI dan kontributor tidak
+perlu melakukan apa pun. Jangan pernah meng-commit keystore (`*.keystore` dan `*.jks` diabaikan git).
 
 Spesifikasi: Kotlin, minSdk 26, compile/target SDK 36, paket `io.github.atuynee.musebridge`.
 Dependensinya hanya AndroidX core-ktx (aplikasi) dan JUnit (tes). Tidak ada Compose, OkHttp, Room,

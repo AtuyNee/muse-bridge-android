@@ -7,11 +7,32 @@ another machine to your phone. Phone-control sessions get faster and cheaper bec
 phone sends compact structured data instead of screenshots, and you can confirm actions with
 a single tap.
 
-> **Status: MVP + redesign checkpoint 0.2.0.** CI builds the debug APK and runs the engine and
+> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.1).** CI builds the debug APK and runs the engine and
 > daemon unit tests. Nothing here has been **verified on a real device yet**. Expect rough
 > edges. See "Not yet" below.
 
 *Screenshots: placeholder. They will be added once the app has been run on a device.*
+
+## 0.2.1: result after a choice
+
+Before 0.2.1, tapping an executable choice closed the rail, and the edge handle could vanish at
+once when nothing else was pending, with no sign of what happened. Now, after any choice:
+
+- The rail closes. The tab widens into a small result strip, showing a glyph, a short status word and the choice label.
+  - **◌ Running…** while the plan is still running (never a check before it has finished).
+  - **✓ Done** when the plan actually ran to the end.
+  - **↩ Answered** for an answer-only choice (nothing ran on the phone).
+  - **✕ Not done** when the choice was rejected (expired, emergency stop, bad choice) or the plan failed, was blocked, paused, expired or cancelled.
+- The strip stays about 8 s (12 s for a failure). After that the handle goes away if no session, recording, option or unread message is left; otherwise it returns to the normal tab.
+- **Tap** the strip to open the rail. It shows the full result sentence, up to three earlier results, **Dismiss**, and as always **Hide 5 min** and **Finish**.
+- **Finish** and **Hide** win. A result from before Finish never brings the handle back, even if its plan completes later.
+- With the keyboard up, the tab stays a 40dp glyph (no strip). It stays non-focusable and has no text input. Over Muse Bridge itself and over system UI it is hidden, as before.
+- The handle notification is posted only while a plan is still **running**, not for a short finished result.
+- Choices that can be retried (paused, app not allowed, screen changed) keep the note on the option card, as before.
+- **Timeout.** An executable ready option (from the daemon `options` command, a Muse message with executable options, or the older `affirm`) that expires without a tap runs **nothing**. The strip then shows **✕ Timed out** for about 12 s. Answer-only questions, options you dismissed with *Not now*, and local repeat options expire silently. An option that arrived before **Finish** or an emergency stop never brings the handle back when it expires later. A choice that is already running is never reported as timed out.
+- **Finish needs two taps.** In the rail, the first tap on **Finish** changes it to **Tap again to finish**, and a second tap within 3 s ends the session. Taps in the first 0.4 s after the rail opens are ignored. So a stray tap next to the tab cannot end the session.
+- **Drag is safer.** While you drag the tab it stays inside the screen (below the status bar, above the gesture area and the keyboard). Releasing anywhere, even on the far side of the screen, snaps it to the nearer edge and saves the position. If the system cancels the touch mid-drag, the tab still snaps and saves. A late long-press timer does not open the escape menu mid-drag. Dragging closes any open rail or menu first. If the result strip expires mid-drag, the tab is not removed until you let go.
+- **Pairing form.** In Settings, each field has a visible label above it, not only a hint. **Device label (not secret)** comes before **Pairing token (secret)**, which is set apart below it. The token is always masked, never offered to autofill and not learned by the keyboard. The label is limited to 40 characters. **Save settings** refuses a label that contains the token or looks like one (a long hex or base64-style string): the label field is reset and a message says so. The token value is never logged or shown.
 
 ## Redesign checkpoint 0.2.0 (what changed)
 
@@ -122,6 +143,26 @@ Requirements: **JDK 17** and the **Android SDK** with platform 36 (set `ANDROID_
 ./gradlew :app:testDebugUnitTest      # JVM unit tests for the engine
 python3 -m unittest -v server/test_bridge_daemon.py
 ```
+
+**Persistent debug signing (maintainers testing on a real phone).** By default the debug APK is
+signed with the build machine's `~/.android/debug.keystore`. If that file is not kept (fresh VM,
+container, CI runner), every environment signs with a different key, and Android refuses
+`adb install -r` over an installed build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`); the only way out is
+to uninstall, which wipes the app's data. To keep one debug signature, point the build at a
+keystore stored at a persistent absolute path **outside the repo**:
+
+```sh
+export MUSE_BRIDGE_DEBUG_KEYSTORE=/path/outside/repo/muse-bridge-debug.keystore
+# or: ./gradlew -PmuseBridgeDebugKeystore=/path/... :app:assembleDebug
+```
+
+Optional overrides (Gradle property / environment variable, defaults are the standard Android debug
+values): `museBridgeDebugStorePassword` / `MUSE_BRIDGE_DEBUG_STORE_PASSWORD` (`android`),
+`museBridgeDebugKeyAlias` / `MUSE_BRIDGE_DEBUG_KEY_ALIAS` (`androiddebugkey`),
+`museBridgeDebugKeyPassword` / `MUSE_BRIDGE_DEBUG_KEY_PASSWORD` (`android`). The Gradle property
+wins over the environment variable. The build does not create the keystore; if the path is missing,
+signing fails. When unset, the AGP default applies, so CI and contributors need nothing. Never
+commit a keystore (`*.keystore` and `*.jks` are git-ignored).
 
 Specs: Kotlin, minSdk 26, compile/target SDK 36, package `io.github.atuynee.musebridge`. The only
 dependencies are AndroidX core-ktx (app) and JUnit (tests). There is no Compose, OkHttp, Room or

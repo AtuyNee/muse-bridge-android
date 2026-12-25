@@ -20,8 +20,11 @@ enum class RecState(val wire: String) {
 
 enum class HandleMode { GONE, NORMAL, DIMMED }
 
-/** Compact state shown on the collapsed tab. */
-enum class HandleGlyph { IDLE, OPTIONS, RECORDING, REC_PAUSED, PAUSED, BLOCKED, UNSTABLE }
+/** Compact state shown on the collapsed tab. RESULT_* = temporary outcome of a ready-option choice. */
+enum class HandleGlyph {
+    IDLE, OPTIONS, RECORDING, REC_PAUSED, PAUSED, BLOCKED, UNSTABLE,
+    RESULT_RUNNING, RESULT_EXECUTED, RESULT_ANSWERED, RESULT_FAILED
+}
 
 enum class Edge(val wire: String) {
     LEFT("left"), RIGHT("right");
@@ -68,7 +71,9 @@ data class HandleInputs(
     val lastExpandedAt: Long = 0,
     val unstable: Boolean = false,
     val keyframes: Int = 0,
-    val unmarked: Int = 0
+    val unmarked: Int = 0,
+    /** Newest choice result (see [ResultPolicy.current]); shown only while [ResultPolicy.visible]. */
+    val result: ChoiceResult? = null
 )
 
 data class HandleView(
@@ -79,8 +84,13 @@ data class HandleView(
     val pulse: Boolean,
     val canExpand: Boolean,
     /** Keyboard is up: stay collapsed and sit above it. */
-    val avoidIme: Boolean
+    val avoidIme: Boolean,
+    /** Temporary choice result shown on the tab (null = none). */
+    val result: ChoiceResult? = null
 ) {
+    /** Result strip with a short label next to the glyph; never while the keyboard is up. */
+    val wide: Boolean get() = result != null && !avoidIme
+
     companion object {
         val GONE = HandleView(HandleMode.GONE, HandleGlyph.IDLE, 0, pulse = false, canExpand = false, avoidIme = false)
     }
@@ -89,6 +99,8 @@ data class HandleView(
 object HandlePolicy {
     const val SIZE_W_DP = 40
     const val SIZE_H_DP = 72
+    /** Width of the tab while it shows a choice result with its short label. */
+    const val RESULT_W_DP = 148
     const val AUTO_COLLAPSE_MS = 6_000L
     const val AUTO_COLLAPSE_OPTIONS_MS = 12_000L
     const val HIDE_MS = 5 * 60_000L
@@ -116,8 +128,16 @@ object HandlePolicy {
     fun wanted(i: HandleInputs): Boolean {
         if (!i.a11y || i.killSwitch) return false
         if (i.sessionActive || i.rec != RecState.OFF) return true
+        if (ResultPolicy.visible(i.result, i.now, i.finishedAt)) return true
         return (i.readyOptions > 0 || i.unread > 0) && i.newestIncomingAt > i.finishedAt
     }
+
+    /**
+     * Whether the ongoing notification is wanted. A short finished result does not post it (it
+     * would only flash for a few seconds); a plan that is still running does, so the system-level
+     * escape (Emergency stop) stays reachable while it runs.
+     */
+    fun notifyWanted(i: HandleInputs): Boolean = wanted(i.copy(result = i.result?.takeIf { it.kind == ResultKind.RUNNING }))
 
     fun view(i: HandleInputs): HandleView {
         if (!wanted(i)) return HandleView.GONE
@@ -129,8 +149,11 @@ object HandlePolicy {
             FgKind.ALLOWED, FgKind.KEYBOARD -> HandleMode.NORMAL
             else -> HandleMode.DIMMED
         }
+        val result = i.result?.takeIf { ResultPolicy.visible(it, i.now, i.finishedAt) }
         val glyph = when {
             i.unstable -> HandleGlyph.UNSTABLE
+            // A fresh result is temporary and outranks the steady states for its few seconds.
+            result != null -> ResultPolicy.glyph(result.kind)
             i.paused -> HandleGlyph.PAUSED
             i.rec == RecState.RECORDING -> HandleGlyph.RECORDING
             i.rec == RecState.PAUSED -> HandleGlyph.REC_PAUSED
@@ -140,7 +163,7 @@ object HandlePolicy {
         }
         val badge = (i.unread + i.readyOptions).coerceAtMost(99)
         return HandleView(mode, glyph, badge, pulse = badge > 0 && i.newestIncomingAt > i.lastExpandedAt,
-            canExpand = !ime, avoidIme = ime)
+            canExpand = !ime, avoidIme = ime, result = result)
     }
 
     /**
@@ -195,6 +218,237 @@ object HandlePolicy {
         val floor = (imeTop?.let { minOf(it, screenH - bottomReserve) } ?: (screenH - bottomReserve)) - handleH - margin
         return y.coerceIn(topInset, maxOf(topInset, floor))
     }
+}
+
+/**
+ * Outcome of a ready-option choice, as honest as we know it:
+ * [RUNNING] = the plan was started and has not reported back (never shown as a check);
+ * [EXECUTED] = the plan ran to the end; [ANSWERED] = answer-only choice, nothing ran on the
+ * phone; [FAILED] = rejected before running, or stopped/failed/blocked/paused/expired/cancelled.
+ */
+enum class ResultKind { RUNNING, EXECUTED, ANSWERED, FAILED }
+
+data class ChoiceResult(
+    val optionId: String,
+    /** Choice label as shown on the option. */
+    val label: String,
+    val kind: ResultKind,
+    /** Wire status: running / executed / chosen / failed / blocked / expired / kill_switch / … */
+    val status: String,
+    /** One readable sentence for the rail (already translated). */
+    val detail: String,
+    /** Time of the tap. Compared with Finish, so a result from before Finish never revives the handle. */
+    val startedAt: Long,
+    /** Last change (start, or completion of the plan). The newest visible change is the one on the tab. */
+    val updatedAt: Long,
+    /** Shown until this time (exclusive). Unused while [kind] is RUNNING. */
+    val shownUntil: Long,
+    val dismissed: Boolean = false
+)
+
+/**
+ * Temporary result on the edge handle after an affirmation (pure). The rail closes after a
+ * choice; the tab then shows this result for a few readable seconds and goes away afterwards
+ * unless a session, recording, option or unread message still needs the handle.
+ */
+object ResultPolicy {
+    const val SHOW_MS = 8_000L
+    /** Failures stay a little longer: they need reading more than a success does. */
+    const val SHOW_FAILED_MS = 12_000L
+    /** Safety cap for a plan that never reports back (plan TTL is at most 10 min). */
+    const val RUNNING_MAX_MS = 11 * 60_000L
+    /** While the rail is open, a visible result is kept at least this long past now. */
+    const val HOLD_GRACE_MS = 3_000L
+    const val LABEL_MAX = 22
+    const val HISTORY = 5
+    const val EARLIER_SHOWN = 3
+
+    /** Status from OptionCenter / GestureExecutor / OptionCheck → kind. Unknown = failure, never success. */
+    fun kindFor(status: String): ResultKind = when (status) {
+        "running" -> ResultKind.RUNNING
+        "executed", "ok" -> ResultKind.EXECUTED
+        "chosen" -> ResultKind.ANSWERED
+        else -> ResultKind.FAILED
+    }
+
+    fun showMs(kind: ResultKind): Long = if (kind == ResultKind.FAILED) SHOW_FAILED_MS else SHOW_MS
+
+    fun glyph(kind: ResultKind): HandleGlyph = when (kind) {
+        ResultKind.RUNNING -> HandleGlyph.RESULT_RUNNING
+        ResultKind.EXECUTED -> HandleGlyph.RESULT_EXECUTED
+        ResultKind.ANSWERED -> HandleGlyph.RESULT_ANSWERED
+        ResultKind.FAILED -> HandleGlyph.RESULT_FAILED
+    }
+
+    /** Short status word key for the tab strip. */
+    fun wordKey(kind: ResultKind): String = "result.${kind.name.lowercase()}"
+
+    /** Status of a ready option that expired without a tap (no action was taken). */
+    const val TIMEOUT = "timeout"
+
+    /** Word for a concrete result: a timeout reads "Timed out" instead of the generic "Not done". */
+    fun wordKey(r: ChoiceResult): String = if (r.status == TIMEOUT) "result.timeout" else wordKey(r.kind)
+
+    /**
+     * Feedback for a ready option that expired untouched. Only an *executable* option (at least
+     * one choice with a plan) gets a result: an answer-only question/message that times out is
+     * not a failed action and stays silent, and so does one the user dismissed ("Not now").
+     * [startedAt] is the option's creation time, so an option that arrived before Finish never
+     * revives the handle when it expires afterwards (see [visible]).
+     */
+    fun timedOut(o: ReadyOption, now: Long, dismissed: Boolean, detail: String): ChoiceResult? {
+        if (dismissed || o.choices.none { it.runs }) return null
+        return ChoiceResult(o.id, o.question.ifBlank { o.choices.first().label }, ResultKind.FAILED, TIMEOUT, detail,
+            startedAt = o.createdAt, updatedAt = now, shownUntil = now + SHOW_FAILED_MS)
+    }
+
+    fun started(optionId: String, label: String, status: String, detail: String, now: Long): ChoiceResult {
+        val k = kindFor(status)
+        return ChoiceResult(optionId, label, k, status, detail, now, now, if (k == ResultKind.RUNNING) 0L else now + showMs(k))
+    }
+
+    /**
+     * The plan reported back. A completion is new information, so it shows again even if the
+     * running state had been dismissed (Finish and Hide still win: see [visible] and the handle).
+     * A "running" completion status cannot keep it running forever: it counts as a failure.
+     */
+    fun completed(r: ChoiceResult, status: String, detail: String, now: Long): ChoiceResult {
+        if (r.kind != ResultKind.RUNNING) return r
+        val k = kindFor(status).takeIf { it != ResultKind.RUNNING } ?: ResultKind.FAILED
+        return r.copy(kind = k, status = status, detail = detail, updatedAt = now, shownUntil = now + showMs(k), dismissed = false)
+    }
+
+    fun visible(r: ChoiceResult?, now: Long, finishedAt: Long): Boolean {
+        if (r == null || r.dismissed || r.startedAt <= finishedAt) return false
+        return if (r.kind == ResultKind.RUNNING) now - r.startedAt < RUNNING_MAX_MS else now < r.shownUntil
+    }
+
+    /** The result for the tab: the most recently changed visible one. */
+    fun current(history: List<ChoiceResult>, now: Long, finishedAt: Long): ChoiceResult? =
+        history.filter { visible(it, now, finishedAt) }.maxByOrNull { it.updatedAt }
+
+    /** Earlier results for the rail detail (newest first, after the last Finish, without [current]). */
+    fun earlier(history: List<ChoiceResult>, current: ChoiceResult?, finishedAt: Long): List<ChoiceResult> =
+        history.filter { it.startedAt > finishedAt && !(current != null && it.optionId == current.optionId && it.startedAt == current.startedAt) }
+            .sortedByDescending { it.updatedAt }.take(EARLIER_SHOWN)
+
+    /** Adds or replaces (same option + same tap) and keeps the newest [HISTORY]. */
+    fun record(history: List<ChoiceResult>, r: ChoiceResult): List<ChoiceResult> =
+        (listOf(r) + history.filterNot { it.optionId == r.optionId && it.startedAt == r.startedAt })
+            .sortedByDescending { it.updatedAt }.take(HISTORY)
+
+    /** Rail open: keep a visible finished result on screen while the user reads it. */
+    fun hold(r: ChoiceResult, now: Long): ChoiceResult =
+        if (r.kind == ResultKind.RUNNING || r.dismissed) r else r.copy(shownUntil = maxOf(r.shownUntil, now + HOLD_GRACE_MS))
+
+    /** "Dismiss" in the rail: every result goes off the tab (it stays in the rail history). */
+    fun dismissAll(history: List<ChoiceResult>): List<ChoiceResult> = history.map { it.copy(dismissed = true) }
+
+    /** When the handle must be re-evaluated so the result goes away on time; null = nothing pending. */
+    fun nextCheckAt(r: ChoiceResult?, now: Long, finishedAt: Long): Long? {
+        if (r == null || !visible(r, now, finishedAt)) return null
+        return if (r.kind == ResultKind.RUNNING) r.startedAt + RUNNING_MAX_MS else r.shownUntil
+    }
+
+    fun shortLabel(label: String): String {
+        val t = label.trim().replace(Regex("\\s+"), " ")
+        return if (t.length <= LABEL_MAX) t else t.take(LABEL_MAX - 1).trimEnd() + "…"
+    }
+}
+
+/**
+ * Touch state of the collapsed tab (pure): tap = rail, long-press = escape menu, drag = move and
+ * snap to the nearer edge on release. Every gesture ends exactly once; a cancelled drag (the
+ * system took the touch, e.g. MIUI while the window moves) still ends as a drag so the tab is
+ * snapped, clamped and saved instead of being left wherever the finger was.
+ */
+class HandleTouch(private val slopPx: Float) {
+    enum class Out { NONE, DRAG_START, DRAG_MOVE, DRAG_END, TAP, LONG_PRESS }
+
+    var dragging = false
+        private set
+    private var down = false
+    private var longFired = false
+    private var downX = 0f
+    private var downY = 0f
+
+    fun down(x: Float, y: Float): Out {
+        down = true; dragging = false; longFired = false; downX = x; downY = y
+        return Out.NONE
+    }
+
+    fun move(x: Float, y: Float): Out {
+        if (!down) return Out.NONE
+        if (dragging) return Out.DRAG_MOVE
+        if (HandlePolicy.isTap(x - downX, y - downY, slopPx)) return Out.NONE
+        dragging = true
+        return Out.DRAG_START
+    }
+
+    /** The long-press timer fired: only while still pressed, not dragging, once per gesture. */
+    fun longPress(): Out {
+        if (!down || dragging || longFired) return Out.NONE
+        longFired = true
+        return Out.LONG_PRESS
+    }
+
+    fun up(x: Float, y: Float): Out {
+        if (!down) return Out.NONE
+        down = false
+        val wasDragging = dragging
+        dragging = false
+        return when {
+            wasDragging -> Out.DRAG_END
+            longFired -> Out.NONE // the escape menu is already open; releasing must not toggle it
+            HandlePolicy.isTap(x - downX, y - downY, slopPx) -> Out.TAP
+            else -> Out.NONE
+        }
+    }
+
+    fun cancel(): Out {
+        if (!down) return Out.NONE
+        down = false
+        val wasDragging = dragging
+        dragging = false
+        return if (wasDragging) Out.DRAG_END else Out.NONE
+    }
+
+    /** Vertical offset of the finger since down (for the drag position). */
+    fun dy(y: Float): Float = y - downY
+
+    companion object {
+        /**
+         * Where a drag leaves the tab: edge from the release x, y clamped to the usable area.
+         * The saved y ignores the keyboard (it is temporary); the shown y also stays above it.
+         */
+        fun release(rawX: Int, screenW: Int, y: Int, handleH: Int, screenH: Int, topInset: Int, bottomReserve: Int): Pair<Edge, Int> =
+            HandlePolicy.snapEdge(rawX.coerceIn(0, maxOf(0, screenW - 1)), screenW) to
+                HandlePolicy.clampY(y, handleH, screenH, topInset, bottomReserve, null)
+    }
+}
+
+/**
+ * Finish ends the task session, so one stray tap (a drag that started next to the rail, a tap
+ * right after the long-press menu opened, a bounced double tap) must not trigger it: the first
+ * tap only arms it ("Tap again to finish"), a second tap within [CONFIRM_MS] finishes. Taps in
+ * the first [OPEN_GRACE_MS] after the rail opened, and a second tap faster than [MIN_GAP_MS],
+ * are ignored.
+ */
+object FinishGuard {
+    const val CONFIRM_MS = 3_000L
+    const val OPEN_GRACE_MS = 400L
+    const val MIN_GAP_MS = 250L
+
+    enum class Step { IGNORED, ARMED, FINISH }
+
+    fun tap(armedAt: Long?, railOpenedAt: Long, now: Long): Step = when {
+        now - railOpenedAt < OPEN_GRACE_MS -> Step.IGNORED
+        armedAt == null || now - armedAt > CONFIRM_MS -> Step.ARMED
+        now - armedAt < MIN_GAP_MS -> Step.IGNORED
+        else -> Step.FINISH
+    }
+
+    fun armed(armedAt: Long?, now: Long): Boolean = armedAt != null && now - armedAt <= CONFIRM_MS
 }
 
 /** Counts accessibility reconnects; more than [limit] within [windowMs] marks the handle unstable. */

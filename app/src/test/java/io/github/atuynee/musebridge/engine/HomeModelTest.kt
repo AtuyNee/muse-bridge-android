@@ -51,7 +51,8 @@ class HomeModelTest {
             // Keys built at runtime by the handle, the option rail and the session status line.
             HandleGlyph.entries.map { "handle.glyph_${it.name.lowercase()}" } +
             OptionCheck.entries.filter { it != OptionCheck.OK }.map { "opt.check_${it.wire}" } +
-            listOf("executed", "failed", "blocked", "paused", "expired", "cancelled", "other").map { "opt.result_$it" }
+            listOf("executed", "failed", "blocked", "paused", "expired", "cancelled", "other", "chosen").map { "opt.result_$it" } +
+            ResultKind.entries.map { ResultPolicy.wordKey(it) }
         for (lang in Lang.entries) {
             assertEquals("$lang", emptyList<String>(), keys.filterNot { I18n.has(lang, it) })
         }

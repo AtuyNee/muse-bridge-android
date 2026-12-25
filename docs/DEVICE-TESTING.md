@@ -43,6 +43,7 @@ Vivo) have similar settings under different names.
 
 ## 1. Install the debug APK
 
+- [ ] Before building, set `MUSE_BRIDGE_DEBUG_KEYSTORE` (or `-PmuseBridgeDebugKeystore=…`) to a persistent keystore path outside the repo; see README → *Build*. Otherwise each build environment may sign with a different debug key, and Android refuses the in-place update (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`) until you uninstall, which wipes the app's data. Use the same keystore for every build you install on this phone.
 - [ ] On the PC: `./gradlew :app:assembleDebug`.
 - [ ] Enable Developer options → USB debugging (or Wireless debugging) and connect: `adb devices` lists the phone.
 - [ ] `adb install -r app/build/outputs/apk/debug/app-debug.apk` prints `Success`.
@@ -79,6 +80,7 @@ All of these are on the dashboard under **Setup checklist**.
 - [ ] Start the daemon: `python3 server/bridge_daemon.py serve --host 127.0.0.1 --port 8765 --token <your token>`.
 - [ ] USB/Wireless debugging route: `adb reverse tcp:8765 tcp:8765`.
 - [ ] On the phone: host `127.0.0.1`, port `8765`, the token, any device label → **Save settings** → **Start bridge**.
+- [ ] **Pairing fields (0.2.1).** Each field has a visible label above it: *Daemon host*, *Daemon port*, *Device label (not secret)*, then, set apart, *Pairing token (secret)*. Check with the keyboard open (after tapping the token field) that the labels still sit above the right fields. The token shows only dots. With `uiautomator dump`, the two fields have different content descriptions ("Device label, not secret…" / "Pairing token, secret, masked."), and the token's text never appears in the dump. Type a dummy token-like value (for example `0123456789abcdef0123`) into the **label** field and tap **Save settings**: the label field resets and a message says it looked like the token. Do not use your real token for this check, and do not take screenshots while a real token is visible.
 - [ ] *Daemon* turns green (connected). The daemon console shows the phone connecting.
 - [ ] In the daemon console: `state` prints a compact layout tree of the foreground allowlisted app.
 - [ ] `tap 0.5 0.5`, `back` and `taptext <a visible label>` act on the test app.
@@ -202,6 +204,7 @@ Allowlist your test app first. Start a session (for example *Run* on a task from
 
 - [ ] A small tab appears on the **right** edge over the test app. It is never shown over Muse Bridge's own screens or over the notification shade / system UI.
 - [ ] Drag the tab up/down and across: on release it snaps to the nearest edge (left or right) and stays inside the screen (not under the status bar or the gesture area). Force-stop and reopen: the side and height are remembered.
+- [ ] **Drag safety (0.2.1).** With a session running: drag right → left across the whole screen and release past the far edge; drag left → right; drag to the very top and the very bottom; hold the tab still for about 1 s (escape menu opens) and *then* drag. Each time, the session is still active afterwards, the handle is still visible on the edge where you released, and no menu is left open. A plain tap right after a drag opens the rail normally. Repeat one drag while a result strip is shown (wide tab): same result.
 - [ ] Tap the tab: the rail opens beside it. Tap outside the rail: it collapses, and that same outside tap on the tab does **not** reopen it.
 - [ ] Long-press the tab (about half a second): the short escape menu appears (*Pause automation* or *Resume automation*, *Hide 5 min*, *Finish*), with no options or tools.
 - [ ] Open the keyboard in the test app (tap a text field): the handle moves above the keyboard, a tap does not open the rail while the keyboard is up, and the keyboard **always receives the typing**. The handle never takes keyboard focus.
@@ -209,6 +212,7 @@ Allowlist your test app first. Start a session (for example *Run* on a task from
 - [ ] Pull down the notification shade and close it: the handle comes back over the test app within about 2 seconds.
 - [ ] The notification *Muse Bridge is with you* shows **Show handle**, **Hide 5 min**, **Finish** and **Emergency stop**, and each works. *Hide 5 min* hides the handle, and it returns by itself after 5 minutes (or straight away via **Show handle**).
 - [ ] *Finish* ends the session: the handle and its notification disappear.
+- [ ] **Finish in the rail needs two taps (0.2.1).** Rail (tap or long-press) → **Finish** once: the button changes to *Tap again to finish* and the session keeps running. Wait over 3 s: it changes back. Tap **Finish** and then *Tap again to finish* within 3 s: the session ends. The notification's **Finish** is still one tap.
 - [ ] Turn accessibility off and on again (or let HyperOS/MIUI kill it): after reconnecting there is exactly **one** handle, not two. Repeat it several times within two minutes: the tab switches to the *unstable* glyph, and the Settings log says the system may be killing the service.
 - [ ] **Emergency stop** (notification or Settings) removes the handle and the rail at once and stops any recording.
 
@@ -230,13 +234,17 @@ you used in your report only if it is a public system app.
   The handle badge appears, the rail shows the option with a countdown bar, and tapping **Open** runs the tap on the phone at once. `--wait` prints the reply with `result.status: executed`.
 - [ ] Repeat, but switch to another screen of the same app (where *Network* is not visible) before tapping **Open**: **nothing is tapped**, the card says the screen changed, and the option stays until it expires. Go back to the right screen and tap again: now it runs.
 - [ ] Repeat in a different app: the option is not shown there at all.
-- [ ] Repeat and let it time out (`--timeout 20`): nothing runs, and `--wait` exits with code 3 (no action).
+- [ ] Repeat and let it time out (`--timeout 20`): nothing runs, and `--wait` exits with code 3 (no action). **0.2.1:** within about 3 s of the expiry the tab shows **✕ Timed out** with the question for about 12 s, then goes back to normal (or away, if nothing else is pending). Do the same with the old `affirm … --timeout 15000`: same strip, and the daemon gets `timeout`.
+- [ ] Timeout edge cases (0.2.1): a `msg … --type choice` question with *answer only* options times out **without** a strip. An executable option dismissed with **Not now** times out without a strip. Send an executable option, tap **Finish** twice before it expires: no strip comes back at the expiry. Same after an emergency stop.
 - [ ] Repeat and press **Not now** / **Remove**: nothing runs.
 - [ ] Risky option: add `--risk risky`. A quick tap on the choice does **nothing**; press and hold it (about 0.6 s) and it runs.
 - [ ] Pause automation (Settings or `pause`), then tap an executable option: nothing runs, and the card says automation is paused. Resume and tap again: it runs.
 - [ ] Without `--screen-package`, the daemon refuses the `options` command with an error. With four choices it refuses too.
 - [ ] Old-style affirm from the console: `affirm "Open settings?" "Open=taptext:Settings" "Skip=none" --timeout 15000` now appears as a ready option behind the handle badge, not as a centred overlay. With accessibility off it falls back to the overlay.
 - [ ] Emergency stop while an option is offered: it disappears, and the daemon gets no `executed` result.
+- [ ] **Result after a choice (0.2.1).** With no session, recording or other message pending, tap an executable choice (for example **Open**). The rail closes, and the tab widens into a strip showing **◌ Running…** and then **✓ Done** plus the choice label. It stays readable for about 8 s, then the handle goes away. Tap an answer-only choice: the strip says **↩ Answered**, not Done. Let a plan fail (for example `taptext:` with a label that is not on screen): **✕ Not done**, for about 12 s.
+- [ ] While the strip is shown, tap it: the rail shows the full result sentence, earlier results, **Dismiss**, **Hide 5 min** and **Finish**. **Dismiss** removes the strip. **Finish** removes the handle, and a plan that completes after Finish does not bring it back. **Hide 5 min** hides it.
+- [ ] Repeat with a session running: after the strip expires, the normal tab returns. With the keyboard up, the tab stays narrow (glyph only) and typing still goes to the app.
 
 ## 17. Timeline recording (bounded slice)
 
@@ -264,7 +272,7 @@ For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.2.0) and the git commit you built from.
+- **Build:** app version (0.2.1) and the git commit you built from.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
 - **Screenshots:** only of the test app, with no personal data on screen.

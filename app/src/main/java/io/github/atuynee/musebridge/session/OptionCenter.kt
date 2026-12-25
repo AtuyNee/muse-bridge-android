@@ -8,6 +8,7 @@ import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
 import io.github.atuynee.musebridge.a11y.TreeSerializer
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
+import io.github.atuynee.musebridge.engine.ChoiceResult
 import io.github.atuynee.musebridge.engine.Json
 import io.github.atuynee.musebridge.engine.MessageLogic
 import io.github.atuynee.musebridge.engine.Msg
@@ -16,6 +17,7 @@ import io.github.atuynee.musebridge.engine.OptionEnv
 import io.github.atuynee.musebridge.engine.OptionLogic
 import io.github.atuynee.musebridge.engine.OptionSource
 import io.github.atuynee.musebridge.engine.ReadyOption
+import io.github.atuynee.musebridge.engine.ResultPolicy
 import io.github.atuynee.musebridge.engine.asObj
 import io.github.atuynee.musebridge.engine.tr
 
@@ -39,6 +41,29 @@ object OptionCenter {
     /** Last check/outcome per option id, shown on the option card ("Screen changed — nothing done"). */
     val notes = HashMap<String, String>()
     @Volatile private var ticking = false
+    /** Recent choice results (newest first, in memory only), shown temporarily on the edge handle. */
+    private var results: List<ChoiceResult> = emptyList()
+
+    fun resultHistory(): List<ChoiceResult> = synchronized(this) { results }
+
+    fun currentResult(now: Long, finishedAt: Long): ChoiceResult? = ResultPolicy.current(resultHistory(), now, finishedAt)
+
+    private fun putResult(r: ChoiceResult) {
+        synchronized(this) { results = ResultPolicy.record(results, r) }
+    }
+
+    /** Rail open: keep visible results on screen while the user reads them. */
+    fun holdResults(now: Long, finishedAt: Long) {
+        synchronized(this) {
+            results = results.map { if (ResultPolicy.visible(it, now, finishedAt)) ResultPolicy.hold(it, now) else it }
+        }
+    }
+
+    /** "Dismiss" on the result card: the tab goes back to normal (or away). */
+    fun dismissResults() {
+        synchronized(this) { results = ResultPolicy.dismissAll(results) }
+        changed()
+    }
 
     private fun locals(ctx: Context): List<ReadyOption> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return emptyList()
@@ -131,13 +156,19 @@ object OptionCenter {
         if (check != OptionCheck.OK) {
             notes[id] = tr("opt.check_${check.wire}", env.foreground.substringAfterLast('.'))
             BridgeHub.log("option $id choice $choice not run: ${check.wire}")
-            if (!check.retryable) report(ctx, o, choice, check.wire, "not executed: ${check.wire}", 0)
+            if (!check.retryable) {
+                // The option is gone after this: keep the outcome visible on the handle.
+                val label = o.choices.getOrNull(choice)?.label ?: o.question
+                putResult(ResultPolicy.started(id, label, check.wire, notes[id].orEmpty(), System.currentTimeMillis()))
+                report(ctx, o, choice, check.wire, "not executed: ${check.wire}", 0)
+            }
             changed()
             return check
         }
         val c = o.choices[choice]
         val plan = c.plan
         if (plan == null || plan.actions.isEmpty()) {
+            putResult(ResultPolicy.started(id, c.label, "chosen", tr("opt.result_chosen", c.label), System.currentTimeMillis()))
             report(ctx, o, choice, "chosen", "answer only; nothing ran on the phone", 0)
             changed()
             return check
@@ -145,6 +176,8 @@ object OptionCenter {
         val svc = MuseAccessibilityService.instance ?: return OptionCheck.NO_ACCESSIBILITY
         inFlight.add(id)
         notes[id] = tr("opt.running", c.label)
+        val running = ResultPolicy.started(id, c.label, "running", tr("opt.running", c.label), System.currentTimeMillis())
+        putResult(running)
         HandleController.collapse()
         BridgeHub.log("option $id: running \"${c.label}\" locally (${plan.describe()})")
         // Give the rail a moment to collapse so gestures reach the app underneath.
@@ -154,7 +187,12 @@ object OptionCenter {
                 val st = if (status == "ok") "executed" else status
                 BridgeHub.log("option $id → $st $detail")
                 report(ctx, o, choice, st, detail, executed)
-                SessionController.note(ctx, "option_$st", tr("opt.result_$st".takeIf { st in RESULT_KEYS } ?: "opt.result_other", c.label, st))
+                val text = tr("opt.result_$st".takeIf { st in RESULT_KEYS } ?: "opt.result_other", c.label, st)
+                // Emergency stop clears the history; a late callback must not bring a result back.
+                if (resultHistory().any { it.optionId == id && it.startedAt == running.startedAt }) {
+                    putResult(ResultPolicy.completed(running, st, text, System.currentTimeMillis()))
+                }
+                SessionController.note(ctx, "option_$st", text)
                 changed()
             }
         }, 200)
@@ -182,14 +220,33 @@ object OptionCenter {
         val app = ctx.applicationContext
         fun tick() {
             val now = System.currentTimeMillis()
-            val gone = synchronized(affirms) { affirms.values.map { it.first }.filter { OptionLogic.expired(it, now) } }
+            // A choice already running is not "unanswered": its own result reports back when the plan ends.
+            val gone = synchronized(affirms) { affirms.values.map { it.first }.filter { OptionLogic.expired(it, now) && it.id !in inFlight } }
             gone.forEach { finishAffirm(it.id, null, null, "timeout", "no answer in time; no action") }
-            if (gone.isNotEmpty()) changed()
+            if (gone.isNotEmpty()) timedOut(gone, now)
             val (keep, old) = OptionLogic.prune(locals(app), now)
             if (old.isNotEmpty()) saveLocals(app, keep)
             if (synchronized(affirms) { affirms.isNotEmpty() }) main.postDelayed({ tick() }, 1000) else ticking = false
         }
         main.post { tick() }
+    }
+
+    /**
+     * Ready options (`affirm` or Muse message options) that expired without a tap: nothing ran.
+     * Executable ones show a temporary "Timed out" result on the handle; answer-only questions
+     * and options the user dismissed stay silent. Local repeat options never come here.
+     */
+    fun timedOut(gone: List<ReadyOption>, now: Long) {
+        var shown = 0
+        gone.forEach { o ->
+            if (o.createdAt <= stoppedAt) return@forEach
+            val r = ResultPolicy.timedOut(o, now, o.id in dismissed, tr("opt.result_timeout", ResultPolicy.shortLabel(o.question))) ?: return@forEach
+            putResult(r)
+            shown++
+        }
+        gone.forEach { notes.remove(it.id); dismissed.remove(it.id) }
+        if (shown > 0) BridgeHub.log("$shown executable ready option(s) timed out: no action taken")
+        changed()
     }
 
     fun anyRunning(): Boolean = inFlight.isNotEmpty()
@@ -199,5 +256,10 @@ object OptionCenter {
         val ids = synchronized(affirms) { affirms.keys.toList() }
         ids.forEach { finishAffirm(it, null, null, "dismissed", "dismissed by emergency stop") }
         inFlight.clear()
+        synchronized(this) { results = emptyList() }
+        stoppedAt = System.currentTimeMillis()
     }
+
+    /** Last emergency stop: options from before it never produce timeout feedback afterwards. */
+    @Volatile private var stoppedAt = 0L
 }

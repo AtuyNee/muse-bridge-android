@@ -12,6 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputFilter
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.atuynee.musebridge.a11y.MuseAccessibilityService
@@ -20,6 +23,7 @@ import io.github.atuynee.musebridge.adb.AdbSetupActivity
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.bridge.Safety
+import io.github.atuynee.musebridge.engine.DeviceLabel
 import io.github.atuynee.musebridge.engine.Lang
 import io.github.atuynee.musebridge.engine.TokenState
 import io.github.atuynee.musebridge.engine.WizardLogic
@@ -83,27 +87,59 @@ class SettingsActivity : Activity() {
         daemon.addView(Flat.caption(this, tr("dash.daemon_caption")))
         val host = Flat.field(this, tr("dash.hint_host"), settings.host)
         val port = Flat.field(this, tr("dash.hint_port"), settings.port.toString(), numeric = true)
-        val token = Flat.field(this, tr("dash.hint_token"), settings.token, password = true)
-        val label = Flat.field(this, tr("dash.hint_label"), settings.deviceLabel)
-        listOf(host, port, token, label).forEach { daemon.addView(it) }
-        /** Saves the fields; false when the token could not be encrypted (it is then not stored at all). */
-        fun applyFields(): Boolean {
+        // Device label (not secret) first, pairing token (secret) last and set apart: each field has
+        // a persistent visible label above it plus its own content description, so a layout shift
+        // from the keyboard cannot make them look alike (to a person or to automation).
+        val label = Flat.field(this, tr("dash.hint_label"), settings.deviceLabel).apply {
+            contentDescription = tr("set.label_cd")
+            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(DeviceLabel.MAX))
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = EditorInfo.IME_ACTION_NEXT
+        }
+        val token = Flat.field(this, tr("dash.hint_token"), settings.token, password = true).apply {
+            contentDescription = tr("set.token_cd")
+            // Never offered to password managers/autofill, never learned by the keyboard.
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        fun labeled(title: String, field: View, topDp: Int = 10): TextView = Flat.micro(this, title, Flat.BONE).apply {
+            id = View.generateViewId()
+            field.id = View.generateViewId()
+            labelFor = field.id
+            layoutParams = Flat.blockParams(this@SettingsActivity, topDp)
+        }
+        daemon.addView(labeled(tr("set.field_host"), host)); daemon.addView(host)
+        daemon.addView(labeled(tr("set.field_port"), port)); daemon.addView(port)
+        daemon.addView(labeled(tr("set.field_label"), label)); daemon.addView(label)
+        daemon.addView(Flat.caption(this, tr("set.label_caption")))
+        daemon.addView(labeled(tr("set.field_token"), token, topDp = 20)); daemon.addView(token)
+        daemon.addView(Flat.caption(this, tr("set.token_caption")))
+        /**
+         * Saves the fields. Returns null on success, else the message key: the token could not be
+         * encrypted (then not stored at all), or the label looks like a token (label not saved,
+         * field reset so the value leaves the screen; never logged).
+         */
+        fun applyFields(): String? {
             settings.host = host.text.toString()
             settings.port = port.text.toString().toIntOrNull()?.takeIf { it in 1..65535 } ?: BridgeSettings.DEFAULT_PORT
-            settings.deviceLabel = label.text.toString()
             val t = token.text.toString()
+            val labelOk = DeviceLabel.check(label.text.toString(), listOf(t, settings.token)) == DeviceLabel.Verdict.OK
+            if (labelOk) settings.deviceLabel = DeviceLabel.normalize(label.text.toString())
+            else label.setText(settings.deviceLabel.takeIf { DeviceLabel.check(it, listOf(t, settings.token)) == DeviceLabel.Verdict.OK } ?: DeviceLabel.DEFAULT)
             // Only re-save a changed token, so an unreadable/unmigrated stored copy is not wiped by an empty field.
-            return t == settings.token || settings.saveToken(t)
+            if (t != settings.token && !settings.saveToken(t)) return "dash.token_not_saved"
+            return if (labelOk) null else "set.label_looks_secret"
         }
         daemon.addView(Flat.button(this, tr("dash.save_settings")) {
-            Flat.toast(this, if (applyFields()) tr("dash.saved_on_phone") else tr("dash.token_not_saved"))
+            Flat.toast(this, tr(applyFields() ?: "dash.saved_on_phone"))
             refreshDynamic()
         })
         bridgeStatus = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         daemon.addView(bridgeStatus)
         daemon.addView(Flat.row(this,
             Flat.button(this, tr("dash.start_bridge"), Flat.Kind.PRIMARY) {
-                if (!applyFields()) Flat.toast(this, tr("dash.token_not_saved"))
+                val problem = applyFields()
+                if (problem != null) Flat.toast(this, tr(problem))
                 else Safety.startBridge(this)?.let { Flat.toast(this, it) }
                 refreshDynamic()
             },

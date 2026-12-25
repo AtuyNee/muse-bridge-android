@@ -29,8 +29,11 @@ import io.github.atuynee.musebridge.R
 import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.bridge.Safety
+import io.github.atuynee.musebridge.engine.ChoiceResult
 import io.github.atuynee.musebridge.engine.Edge
+import io.github.atuynee.musebridge.engine.FinishGuard
 import io.github.atuynee.musebridge.engine.HandleGlyph
+import io.github.atuynee.musebridge.engine.HandleTouch
 import io.github.atuynee.musebridge.engine.HandleInputs
 import io.github.atuynee.musebridge.engine.HandleMode
 import io.github.atuynee.musebridge.engine.HandlePolicy
@@ -43,6 +46,8 @@ import io.github.atuynee.musebridge.engine.RailAction
 import io.github.atuynee.musebridge.engine.ReadyOption
 import io.github.atuynee.musebridge.engine.RecState
 import io.github.atuynee.musebridge.engine.ReconnectTracker
+import io.github.atuynee.musebridge.engine.ResultKind
+import io.github.atuynee.musebridge.engine.ResultPolicy
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.record.TimelineRecorder
 import io.github.atuynee.musebridge.session.ComposeActivity
@@ -142,15 +147,36 @@ object HandleController {
         val fgPkg = lastFg.ifEmpty { svc?.foregroundPackage().orEmpty() }
         val fg = HandlePolicy.classify(fgPkg, ctx.packageName, st.isPackageAllowed(fgPkg, ctx.packageName), imePackages(ctx))
         val s = SessionController.state(ctx)
+        val now = System.currentTimeMillis()
         return HandleInputs(
             a11y = svc != null, killSwitch = st.killSwitch, paused = st.paused, sessionActive = s.active,
             rec = TimelineRecorder.state, fg = fg, imeVisible = imeVisible,
             unread = MessageCenter.unread(ctx), readyOptions = OptionCenter.count(ctx, fgPkg),
             newestIncomingAt = maxOf(OptionCenter.newestAt(ctx), MessageCenter.newestIncomingAt(ctx)),
-            now = System.currentTimeMillis(), hiddenUntil = hiddenUntil, finishedAt = finishedAt,
-            lastExpandedAt = lastExpandedAt, unstable = unstable, keyframes = s.keyframeCount, unmarked = s.unmarked
+            now = now, hiddenUntil = hiddenUntil, finishedAt = finishedAt,
+            lastExpandedAt = lastExpandedAt, unstable = unstable, keyframes = s.keyframeCount, unmarked = s.unmarked,
+            result = OptionCenter.currentResult(now, finishedAt)
         )
     }
+
+    /** Re-evaluates when the temporary choice result is due to go away. */
+    private val resultExpiry = Runnable { refresh() }
+
+    private fun scheduleResultExpiry(i: HandleInputs) {
+        main.removeCallbacks(resultExpiry)
+        ResultPolicy.nextCheckAt(i.result, i.now, i.finishedAt)?.let { at ->
+            main.postDelayed(resultExpiry, (at - i.now).coerceAtLeast(0) + 150)
+        }
+    }
+
+    /** Called while the rail is open: a visible result stays until the user is done reading. */
+    fun holdResult() {
+        OptionCenter.holdResults(System.currentTimeMillis(), finishedAt)
+    }
+
+    /** Earlier results for the rail (after the last Finish). */
+    fun earlierResults(current: ChoiceResult?): List<ChoiceResult> =
+        ResultPolicy.earlier(OptionCenter.resultHistory(), current, finishedAt)
 
     /** Re-evaluates and (re)draws the handle. Safe to call from any thread, any number of times. */
     fun refresh() {
@@ -158,8 +184,12 @@ object HandleController {
         val svc = MuseAccessibilityService.instance ?: return
         val i = inputs(svc)
         val v = HandlePolicy.view(i)
-        HandleNotifier.update(svc.applicationContext, HandlePolicy.wanted(i), i.now < hiddenUntil, i.rec)
+        HandleNotifier.update(svc.applicationContext, HandlePolicy.notifyWanted(i), i.now < hiddenUntil, i.rec)
+        scheduleResultExpiry(i)
         if (v.mode == HandleMode.GONE) {
+            // Never pull the tab from under a finger that is dragging it (e.g. a result expiring
+            // mid-drag); the release calls refresh() again. Kill switch/emergency stop use destroy().
+            if (handle?.dragging == true && !i.killSwitch && i.a11y) return
             handle?.hide()
             return
         }
@@ -282,6 +312,18 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
     private val glyph = TextView(ctx).apply { textSize = 15f; gravity = Gravity.CENTER; typeface = Flat.SANS_BOLD }
     private val badge = TextView(ctx).apply { textSize = 13f; gravity = Gravity.CENTER; typeface = Flat.SANS_BOLD; setTextColor(Flat.BONE) }
     private val mark = Flat.micro(ctx, "MB", Flat.MUTE).apply { textSize = 9f; gravity = Gravity.CENTER }
+    /** Result strip: short status word + choice label, beside the glyph column (inner side). */
+    private val resultWord = Flat.micro(ctx, "").apply { textSize = 10f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+    private val resultLabel = TextView(ctx).apply {
+        textSize = 12.5f; setTextColor(Flat.TEXT); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+    }
+    private val resultBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
+        visibility = View.GONE
+    }
+    private val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
     val tab = FrameLayout(ctx)
     private val tabLp = OverlayHost.params(width = wPx, height = hPx, gravity = Gravity.TOP or Gravity.END)
 
@@ -291,6 +333,9 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
     private var escape = false
     private var lastTouch = 0L
     private var outsideAt = 0L
+    private var railOpenedAt = 0L
+    /** First Finish tap (armed); null = not armed. */
+    private var finishArmedAt: Long? = null
     var isShown = false
         private set
     private var view: HandleView = HandleView.GONE
@@ -307,8 +352,14 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         col.addView(glyph)
         col.addView(badge)
         col.addView(mark)
+        resultBox.addView(resultWord)
+        resultBox.addView(resultLabel)
+        resultBox.setPadding(Flat.dp(ctx, 8), Flat.dp(ctx, 4), Flat.dp(ctx, 4), Flat.dp(ctx, 4))
+        // The glyph column keeps its 40dp; the strip only exists while a result is shown.
+        row.addView(col, LinearLayout.LayoutParams(wPx, ViewGroup.LayoutParams.MATCH_PARENT))
+        row.addView(resultBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         tab.background = Trail.overlaySurface(ctx)
-        tab.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tab.addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tab.addView(stripe, FrameLayout.LayoutParams(Flat.dp(ctx, 3), ViewGroup.LayoutParams.MATCH_PARENT))
         tab.isClickable = true
         installTouch()
@@ -351,7 +402,10 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         tabLp.y = HandlePolicy.clampY(base, hPx, h, Flat.dp(ctx, 48), Flat.dp(ctx, HandlePolicy.BOTTOM_RESERVE_DP),
             if (HandleController.imeVisible) HandleController.imeTop else null)
         tabLp.x = 0
+        tabLp.width = if (view.wide) Flat.dp(ctx, HandlePolicy.RESULT_W_DP) else wPx
         tabLp.gravity = Gravity.TOP or if (edge == Edge.LEFT) Gravity.START else Gravity.END
+        // Glyph column on the screen edge, result strip on the inner side.
+        row.layoutDirection = if (edge == Edge.LEFT) View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
         (stripe.layoutParams as FrameLayout.LayoutParams).gravity = if (edge == Edge.LEFT) Gravity.END else Gravity.START
         stripe.requestLayout()
         if (update && isShown) svc.overlays.update(tab, tabLp)
@@ -362,26 +416,51 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
     fun render(v: HandleView, i: HandleInputs) {
         view = v
         inputs = i
-        tab.alpha = if (v.mode == HandleMode.DIMMED) 0.55f else 1f
-        val (ch, color) = when (v.glyph) {
-            HandleGlyph.RECORDING -> "●" to Flat.ORANGE
-            HandleGlyph.REC_PAUSED -> "‖" to Flat.WARN
-            HandleGlyph.PAUSED -> "‖" to Flat.WARN
-            HandleGlyph.OPTIONS -> "◆" to Flat.ORANGE
-            HandleGlyph.BLOCKED -> "–" to Flat.MUTE
-            HandleGlyph.UNSTABLE -> "!" to Flat.RED
-            HandleGlyph.IDLE -> "○" to Flat.BONE
-        }
+        val r = v.result
+        // A fresh result stays readable even over an app that is not allowed (e.g. after "open app").
+        tab.alpha = if (v.mode == HandleMode.DIMMED && r == null) 0.55f else 1f
+        val (ch, color) = glyphOf(v.glyph)
         glyph.text = ch
         glyph.setTextColor(color)
         badge.text = if (v.badge > 0) v.badge.toString() else ""
         badge.visibility = if (v.badge > 0) View.VISIBLE else View.GONE
-        stripe.setBackgroundColor(if (v.pulse || v.glyph == HandleGlyph.RECORDING) Flat.ORANGE else Flat.LINE2)
-        tab.contentDescription = tr("handle.cd", tr("handle.glyph_${v.glyph.name.lowercase()}"), v.badge)
+        if (r != null && v.wide) {
+            resultWord.text = tr(ResultPolicy.wordKey(r)).uppercase()
+            resultWord.setTextColor(kindColor(r.kind))
+            resultLabel.text = ResultPolicy.shortLabel(r.label)
+            resultBox.visibility = View.VISIBLE
+        } else resultBox.visibility = View.GONE
+        stripe.setBackgroundColor(stripeColor())
+        val state = tr("handle.glyph_${v.glyph.name.lowercase()}")
+        tab.contentDescription = if (r != null) tr("handle.cd_result", state, r.label) else tr("handle.cd", state, v.badge)
         if (v.pulse && !pulseOn) startPulse()
         if (!v.canExpand && expanded) collapse()
-        positionTab()
+        // Mid-drag the finger owns the position (and the width): applied on release.
+        if (!touch.dragging) positionTab()
         if (expanded) buildRail()
+    }
+
+    private fun glyphOf(g: HandleGlyph): Pair<String, Int> = when (g) {
+        HandleGlyph.RECORDING -> "●" to Flat.ORANGE
+        HandleGlyph.REC_PAUSED -> "‖" to Flat.WARN
+        HandleGlyph.PAUSED -> "‖" to Flat.WARN
+        HandleGlyph.OPTIONS -> "◆" to Flat.ORANGE
+        HandleGlyph.BLOCKED -> "–" to Flat.MUTE
+        HandleGlyph.UNSTABLE -> "!" to Flat.RED
+        HandleGlyph.IDLE -> "○" to Flat.BONE
+        // Running is a hollow ring (no check until the plan has really finished).
+        HandleGlyph.RESULT_RUNNING -> "◌" to Flat.ORANGE
+        HandleGlyph.RESULT_EXECUTED -> "✓" to Flat.OK
+        HandleGlyph.RESULT_ANSWERED -> "↩" to Flat.BONE
+        HandleGlyph.RESULT_FAILED -> "✕" to Flat.RED
+    }
+
+    private fun kindColor(k: ResultKind): Int = glyphOf(ResultPolicy.glyph(k)).second
+
+    private fun stripeColor(): Int = when {
+        view.result != null -> kindColor(view.result!!.kind)
+        view.pulse || view.glyph == HandleGlyph.RECORDING -> Flat.ORANGE
+        else -> Flat.LINE2
     }
 
     /** Orange stripe blinks a few times for new items. Never opens anything by itself. */
@@ -391,7 +470,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         fun step() {
             if (!view.pulse || n >= 8 || expanded) {
                 pulseOn = false
-                stripe.setBackgroundColor(if (view.pulse || view.glyph == HandleGlyph.RECORDING) Flat.ORANGE else Flat.LINE2)
+                stripe.setBackgroundColor(stripeColor())
                 return
             }
             stripe.setBackgroundColor(if (n % 2 == 0) Flat.LINE2 else Flat.ORANGE)
@@ -403,48 +482,63 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
 
     // --- touch: tap = rail, long-press = escape menu, drag = move + snap to an edge ----------------
 
+    private val touch = HandleTouch(Flat.dpf(ctx, HandlePolicy.TAP_SLOP_DP.toFloat()))
+
+    /** A drag is in progress: redraws must not move the tab back, and the policy hide waits for the release. */
+    val dragging: Boolean get() = touch.dragging
+
     private fun installTouch() {
-        val slop = Flat.dpf(ctx, HandlePolicy.TAP_SLOP_DP.toFloat())
-        var downX = 0f
-        var downY = 0f
         var startY = 0
-        var dragging = false
-        var longFired = false
-        val longPress = Runnable { longFired = true; expand(escapeMenu = true) }
+        var lastX = 0f
+        val longPress = Runnable { if (touch.longPress() == HandleTouch.Out.LONG_PRESS) expand(escapeMenu = true) }
+        fun endDrag(rawX: Float) {
+            val (w, h) = screen()
+            val (e, y) = HandleTouch.release(rawX.toInt(), w, tabLp.y, hPx, h, Flat.dp(ctx, 48), Flat.dp(ctx, HandlePolicy.BOTTOM_RESERVE_DP))
+            edge = e
+            yPos = y
+            prefs.edit().putString("edge", edge.wire).putInt("y", yPos).apply()
+            positionTab()
+            // Whatever changed during the drag (result expired, option arrived) is applied now.
+            HandleController.refresh()
+        }
         tab.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = ev.rawX; downY = ev.rawY; startY = tabLp.y
-                    dragging = false; longFired = false
+                    touch.down(ev.rawX, ev.rawY)
+                    startY = tabLp.y; lastX = ev.rawX
+                    main.removeCallbacks(longPress)
                     main.postDelayed(longPress, 550)
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - downX
-                    val dy = ev.rawY - downY
-                    if (!dragging && !HandlePolicy.isTap(dx, dy, slop)) {
-                        dragging = true
-                        main.removeCallbacks(longPress)
-                        collapse()
+                    lastX = ev.rawX
+                    when (touch.move(ev.rawX, ev.rawY)) {
+                        HandleTouch.Out.DRAG_START -> {
+                            main.removeCallbacks(longPress)
+                            collapse() // also closes a long-press menu, so its Finish is never under the finger
+                        }
+                        else -> Unit
                     }
-                    if (dragging) {
-                        tabLp.y = (startY + dy).toInt()
-                        svc.overlays.update(tab, tabLp)
+                    if (touch.dragging) {
+                        // Kept inside the usable area while moving: never off screen or under the gesture bar.
+                        val (_, h) = screen()
+                        tabLp.y = HandlePolicy.clampY((startY + touch.dy(ev.rawY)).toInt(), hPx, h, Flat.dp(ctx, 48),
+                            Flat.dp(ctx, HandlePolicy.BOTTOM_RESERVE_DP), if (HandleController.imeVisible) HandleController.imeTop else null)
+                        if (isShown) svc.overlays.update(tab, tabLp)
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(longPress)
-                    if (dragging) {
-                        val (w, _) = screen()
-                        edge = HandlePolicy.snapEdge(ev.rawX.toInt(), w)
-                        yPos = tabLp.y
-                        prefs.edit().putString("edge", edge.wire).putInt("y", yPos).apply()
-                        positionTab()
-                    } else if (!longFired) {
-                        tab.performClick()
-                        onTap()
+                    when (touch.up(ev.rawX, ev.rawY)) {
+                        HandleTouch.Out.DRAG_END -> endDrag(ev.rawX)
+                        HandleTouch.Out.TAP -> { tab.performClick(); onTap() }
+                        else -> Unit
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> main.removeCallbacks(longPress)
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(longPress)
+                    // The system took the touch mid-drag: still snap/clamp/save at the last known x.
+                    if (touch.cancel() == HandleTouch.Out.DRAG_END) endDrag(lastX)
+                }
             }
             true
         }
@@ -464,6 +558,8 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         escape = escapeMenu
         expanded = true
         lastTouch = System.currentTimeMillis()
+        railOpenedAt = lastTouch
+        finishArmedAt = null
         HandleController.lastExpandedAt = lastTouch
         optionIndex = 0
         buildRail()
@@ -478,6 +574,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         rail = null
         railLp = null
         expanded = false
+        finishArmedAt = null
     }
 
     private val ticker = object : Runnable {
@@ -485,6 +582,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             if (!expanded) return
             val now = System.currentTimeMillis()
             if (HandlePolicy.shouldCollapse(expanded, lastTouch, now, countdown != null)) { collapse(); return }
+            if (view.result != null) HandleController.holdResult()
             countdown?.let { (o, bar) ->
                 if (OptionLogic.expired(o, now)) { buildRail() } else {
                     val f = OptionLogic.fractionLeft(o, now)
@@ -553,6 +651,9 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             })
         }
 
+        // Temporary result of the last choice (detail, earlier results, dismiss), then ready options.
+        if (!escape) view.result?.let { col.addView(resultCard(it, HandleController.earlierResults(it))) }
+
         // Ready options first (affirmation-first), never in the escape menu.
         if (!escape) {
             val opts = OptionCenter.ready(ctx, HandleController.lastFg)
@@ -566,16 +667,20 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             col.addView(Flat.row(ctx, *pair.map { a -> compactButton(actionLabel(a)) { HandleController.perform(ctx, a) } }.toTypedArray()))
         }
         if (RailAction.FINISH in actions) {
-            col.addView(compactButton(tr(RailAction.FINISH.key), Flat.Kind.QUIET) { HandleController.perform(ctx, RailAction.FINISH) }.apply {
-                setTextColor(Flat.BONE)
+            // Two taps (see FinishGuard): a stray tap next to the tab can never end the session.
+            val armed = FinishGuard.armed(finishArmedAt, System.currentTimeMillis())
+            col.addView(compactButton(tr(if (armed) "rail.finish_confirm" else RailAction.FINISH.key), Flat.Kind.QUIET) { onFinishTap() }.apply {
+                setTextColor(if (armed) Flat.WARN else Flat.BONE)
             })
         }
 
-        val lp = railLp ?: OverlayHost.params(width = minOf(w - wPx - Flat.dp(ctx, 24), Flat.dp(ctx, 300))).apply {
+        val tabW = tabLp.width.takeIf { it > 0 } ?: wPx
+        val lp = railLp ?: OverlayHost.params(width = minOf(w - tabW - Flat.dp(ctx, 24), Flat.dp(ctx, 300))).apply {
             flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         }
+        lp.width = minOf(w - tabW - Flat.dp(ctx, 24), Flat.dp(ctx, 300))
         val side = if (edge == Edge.LEFT) Gravity.START else Gravity.END
-        lp.x = wPx + Flat.dp(ctx, 6)
+        lp.x = tabW + Flat.dp(ctx, 6)
         if (tabLp.y > h / 2) {
             // Lower half: grow upwards from the tab's bottom edge, clear of the gesture area.
             lp.gravity = Gravity.BOTTOM or side
@@ -591,9 +696,65 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         }
     }
 
+    private val finishDisarm = Runnable { finishArmedAt = null; if (expanded) buildRail() }
+
+    private fun onFinishTap() {
+        val now = System.currentTimeMillis()
+        when (FinishGuard.tap(finishArmedAt, railOpenedAt, now)) {
+            FinishGuard.Step.IGNORED -> Unit
+            FinishGuard.Step.ARMED -> {
+                finishArmedAt = now
+                buildRail()
+                main.removeCallbacks(finishDisarm)
+                main.postDelayed(finishDisarm, FinishGuard.CONFIRM_MS + 50)
+            }
+            FinishGuard.Step.FINISH -> {
+                finishArmedAt = null
+                main.removeCallbacks(finishDisarm)
+                HandleController.perform(ctx, RailAction.FINISH)
+            }
+        }
+    }
+
     private fun actionLabel(a: RailAction): String = when (a) {
         RailAction.MESSAGES -> tr(a.key) + (inputs?.unread?.takeIf { it > 0 }?.let { " ($it)" } ?: "")
         else -> tr(a.key)
+    }
+
+    /**
+     * What happened to the last choice: status word, one readable sentence, up to three earlier
+     * results and Dismiss. Hide 5 min and Finish stay below in the rail as always.
+     */
+    private fun resultCard(r: ChoiceResult, earlier: List<ChoiceResult>): View {
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Flat.box(ctx, Flat.SURFACE2, Flat.LINE2)
+            setPadding(Flat.dp(ctx, 10), Flat.dp(ctx, 8), Flat.dp(ctx, 10), Flat.dp(ctx, 8))
+            layoutParams = Flat.blockParams(ctx, 4)
+        }
+        card.addView(Flat.micro(ctx, glyphOf(ResultPolicy.glyph(r.kind)).first + " " + tr("result.head") + " · " + tr(ResultPolicy.wordKey(r)), kindColor(r.kind)))
+        card.addView(TextView(ctx).apply {
+            text = r.detail.ifEmpty { r.label }
+            setTextColor(Flat.BONE)
+            textSize = 14f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, Flat.dp(ctx, 4), 0, Flat.dp(ctx, 2))
+        })
+        if (earlier.isNotEmpty()) {
+            card.addView(Flat.micro(ctx, tr("result.earlier"), Flat.MUTE).apply { setPadding(0, Flat.dp(ctx, 4), 0, 0) })
+            earlier.forEach { e ->
+                card.addView(TextView(ctx).apply {
+                    text = glyphOf(ResultPolicy.glyph(e.kind)).first + "  " + ResultPolicy.shortLabel(e.label) + " · " + tr(ResultPolicy.wordKey(e))
+                    setTextColor(Flat.MUTE)
+                    textSize = 12f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
+        }
+        card.addView(compactButton(tr("result.dismiss"), Flat.Kind.QUIET) { OptionCenter.dismissResults(); collapse() })
+        return card
     }
 
     /** Question, up to 3 choices, alternatives and a thin countdown bar. One option at a time. */

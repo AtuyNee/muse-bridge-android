@@ -11,6 +11,7 @@ import io.github.atuynee.musebridge.engine.MsgContext
 import io.github.atuynee.musebridge.engine.MsgDir
 import io.github.atuynee.musebridge.engine.MsgStatus
 import io.github.atuynee.musebridge.engine.MsgType
+import io.github.atuynee.musebridge.engine.OptionLogic
 import io.github.atuynee.musebridge.engine.ThreadMsg
 import io.github.atuynee.musebridge.engine.ThreadStore
 
@@ -137,6 +138,8 @@ object MessageCenter {
                 BridgeHub.send(Msg.Event("msg_timeout", mapOf("id" to it.id, "thread" to it.threadId, "action" to "none")))
                 BridgeHub.log("message ${it.id} timed out: no action taken, session stays at its safe point")
             }
+            // Executable options among them: short "Timed out" feedback on the handle (no action).
+            OptionCenter.timedOut(gone.mapNotNull { OptionLogic.fromMessage(it) }, System.currentTimeMillis())
             SessionController.onMessage(ctx)
         }
         main.postDelayed({ tick() }, 3000)
