@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Flat icon: a framed "window" with a bridge arc and a star. 108dp adaptive canvas. -->
+<!-- Muse Bridge mark: ring + rail + orange edge tab. Source: docs/assets/brand/muse-bridge-mark.svg -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#2B2D42" android:pathData="M30,30h48v48h-48z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M34,34h40v40h-40z" />
-    <path android:fillColor="#FF8FB1" android:pathData="M34,34h40v8h-40z" />
-    <path android:strokeColor="#2B2D42" android:strokeWidth="4" android:fillColor="#00000000"
-        android:pathData="M38,66 Q54,46 70,66" />
-    <path android:fillColor="#2B2D42" android:pathData="M37,64h4v6h-4z M67,64h4v6h-4z" />
-    <path android:fillColor="#9AD6C9" android:pathData="M54,47l2.4,4.9 5.4,0.8 -3.9,3.8 0.9,5.4 -4.8,-2.5 -4.8,2.5 0.9,-5.4 -3.9,-3.8 5.4,-0.8z" />
+    <path android:strokeColor="#ECE6DA" android:strokeWidth="8" android:fillColor="#00000000"
+        android:pathData="M62.55,40.87 A21,21 0 1,0 62.55,67.13" />
+    <path android:strokeColor="#ECE6DA" android:strokeWidth="8" android:fillColor="#00000000"
+        android:pathData="M60,54 L75,54" />
+    <path android:fillColor="#FF6A1A" android:pathData="M75,41h9v26h-9z" />
 </vector>

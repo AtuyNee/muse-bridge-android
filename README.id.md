@@ -1,17 +1,111 @@
 # Muse Bridge (Android)
 
+<p align="center"><img src="docs/assets/readme/hero.png" alt="Plat logo Muse Bridge: ring bone terbuka di kanan, rel keluar lewat celahnya menuju tab tepi oranye, di atas plat tiket arang" width="720"></p>
+
 [English](README.md)
 
-Muse Bridge adalah aplikasi pendamping Android native yang menjembatani agen AI ("Muse") yang
-berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat dan hemat token
-karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
-menyetujui aksi dengan satu ketukan.
+Muse Bridge adalah aplikasi pendamping Android native yang menjembatani agen AI ("Muse")
+yang berjalan di mesin lain ke ponsel Anda. Sesi kontrol ponsel jadi lebih cepat dan murah
+karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda dapat
+mengonfirmasi aksi dengan satu ketukan.
 
-> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.4).** CI membangun APK debug dan menjalankan tes unit
-> engine dan daemon. Belum ada yang **diverifikasi di perangkat nyata**. Masih ada bagian yang
-> kasar. Lihat "Belum ada" di bawah.
+> **Status: 0.2.5, teruji di satu perangkat nyata, masih kasar.** Alur inti (tab tepi/rel,
+> afirmasi, rekaman lini waktu, ajari/shadow/run, pairing daemon) sudah dijalankan di ponsel
+> Xiaomi/MIUI (Android 13) sepanjang checkpoint 0.2.x; alur lain baru tercakup unit test.
+> Belum "usable" ujung ke ujung — lihat "Belum ada" di bawah dan
+> [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md) untuk yang benar-benar terverifikasi.
 
-*Tangkapan layar: placeholder. Akan ditambahkan setelah aplikasi dijalankan di perangkat.*
+## Seperti apa tampilannya
+
+Screenshot perangkat di bawah berasal dari ponsel itu (dipotong agar status bar tidak ikut);
+gambar Home adalah render desain offline dengan data contoh, berlabel jelas, dan akan
+diganti screenshot perangkat. Oranye adalah satu-satunya aksen: aksi utama, atau hal yang
+menunggu Anda. Label mikro mono adalah keadaan, bukan dekorasi.
+
+### Penyiapan (sekali)
+
+Pasang APK, lalu di **Setelan**: pilih bahasa, aktifkan layanan aksesibilitas (Android akan
+bertanya; aplikasi tidak bisa mengaktifkan dirinya sendiri), izinkan app yang boleh dilihat
+Muse, dan pasangkan daemon (host/port + token; token tersimpan terenkripsi). Home lalu
+menampilkan satu ring kesiapan dan satu aksi utama — penyiapan tidak menghalangi sampai ia
+benar-benar menghambat sesuatu.
+
+<p align="center"><img src="docs/assets/readme/home-render.webp" alt="Render desain offline (bukan screenshot perangkat) Home Lone Trail: ring kesiapan, tiket pekerjaan terakhir, rekam tugas baru, dan pintu tugas bernomor" width="280"></p>
+
+*Home — render desain offline dengan data contoh, bukan screenshot perangkat.*
+
+### Tab tepi dan rel
+
+Tab kecil berada di tepi layar di atas app yang sedang di depan. Ia tidak pernah mengambil
+fokus keyboard dan tidak menutupi layar. Ketuk tab itu dan rel terbuka: Capture, Mark, Run,
+Shadow, Messages, Hide 5 min, Finish. Headernya menyebut keadaan yang jujur (siap, merekam,
+rekaman dijeda oleh otomasi, …). Seret tab ke tepi mana saja; tekan lama adalah menu lolos.
+
+<p align="center"><img src="docs/assets/readme/rail-device.webp" alt="Screenshot perangkat (0.2.4): rel terbuka di atas Setelan Android dengan Capture, Mark, Run, Shadow, Messages, Hide 5 min dan Finish; tab di sini di tepi kiri dan bisa di tepi mana saja" width="320"></p>
+
+*Rel di atas Setelan — screenshot perangkat, 0.2.4. Tab bisa di tepi mana saja.*
+
+### Afirmasi: satu ketukan, rencana lokal
+
+Saat Muse butuh keputusan, ia mengirim opsi siap yang masing-masing membawa rencana aksi
+lokalnya, risiko, dan kedaluwarsa. Satu ketukan menjalankan rencana itu di ponsel saat itu
+juga — tanpa menunggu agen berpikir lagi. Mengabaikan atau kehabisan waktu tidak menjalankan
+apa pun. Tab lalu menampilkan strip hasil (Berjalan / Selesai / Dijawab / Tidak jalan /
+Waktu habis).
+
+<p align="center"><img src="docs/assets/readme/affirmation-device.webp" alt="Screenshot perangkat (0.2.1): kartu afirmasi bertanya 'Buka Bluetooth?' dengan pilihan oranye yang dapat dieksekusi, pilihan jawab-saja, dan Nanti saja" width="420"></p>
+
+*Kartu afirmasi — screenshot perangkat, 0.2.1.*
+
+### Rekaman dan lini waktu
+
+Rekaman bersifat eksplisit dan berkelanjutan: hanya app yang diizinkan, celah (gap) di
+tempat Anda keluar dari daftar izin atau menjeda, tidak pernah teks ketikan atau kata sandi.
+Label membedakan *Merekam*, *Dijeda oleh Anda*, *Dijeda oleh otomasi* (dimulai saat otomasi
+dijeda: ia menunggu dan tidak menangkap apa pun sampai Anda melanjutkan otomasi), dan
+*Aksesibilitas dimulai ulang*. Sesudahnya, tinjau lini waktu, pilih rentang, lalu jadikan
+tugas, opsi ulangi lokal, atau batch untuk Muse.
+
+<p align="center"><img src="docs/assets/readme/timeline-device.webp" alt="Screenshot perangkat: tinjauan lini waktu rekaman Setelan 14 kejadian dengan Make task, Make repeat option, Send to Muse, dan kejadian layout, layar, scroll, dan ketuk yang dikelompokkan" width="320"></p>
+
+*Tinjauan lini waktu — screenshot perangkat (status bar dipotong).*
+
+### Shadow dan Run
+
+**Shadow** memeriksa tugas yang diajarkan terhadap layar langsung dan tidak mengetuk apa
+pun: ia melaporkan *Would act* / *Would wait* beserta skor kecocokan (0,89 ACT di atas
+berarti langkah itu cukup cocok untuk bertindak). **Run** menjalankan langkah yang sama
+sungguhan, memeriksa ulang syarat sebelum setiap aksi dan berhenti bertanya saat layar
+tidak cocok.
+
+<p align="center"><img src="docs/assets/readme/shadow-device.webp" alt="Screenshot perangkat (0.2.3): panel mode Shadow yang menyatakan tidak mengetuk apa pun, langkah would-run dengan skor kecocokan ACT, Check screen dan Cancel" width="520"></p>
+
+*Cek Shadow — screenshot perangkat, 0.2.3. Tidak ada yang diketuk.*
+
+### Diagnosis
+
+Setelan menyimpan diagnosis aksesibilitas: sambung/putus beserta dugaan penyebabnya (80
+transisi terakhir, tersimpan melewati restart), dengan **Salin laporan** dan **Hapus** di
+atas pratinjau singkat yang bisa diperluas. Tanpa isi layar, teks ketikan, atau nama app
+lain. Daemon melihat ringkasan yang sama di `status.a11y_diag` (konsol: `diag`).
+
+<details>
+<summary>Catatan rilis (0.2.5 dan checkpoint sebelumnya)</summary>
+
+## 0.2.5: label rekaman yang jujur, aksi diagnosis, branding
+
+- **Label rekaman berkata jujur.** Rekaman yang dimulai (atau dibiarkan berjalan) saat
+  otomasi dijeda kini terbaca *Dijeda oleh otomasi — tidak menangkap* di Home, Lini waktu,
+  header rel, notifikasi, dan `status` daemon (`recording_reason: "automation_paused"`,
+  keadaan wire tidak berubah), dengan aksi **Lanjutkan otomasi** yang jelas. *Dijeda oleh
+  Anda*, *Aksesibilitas dimulai ulang*, *Menghentikan*, dan *Berhenti* dibedakan; otomasi
+  tidak pernah dilanjutkan otomatis.
+- **Aksi diagnosis mudah dijangkau.** Salin laporan / Hapus berada di atas teks laporan,
+  yang mulai sebagai pratinjau singkat (bisa diperluas), dan penyegaran tidak pernah
+  menghancurkan seleksi teks.
+- **Branding.** Marka Lone Trail asli (ring + rel + tab tepi oranye) sebagai ikon launcher
+  adaptif dan monokrom serta siluet notifikasi; sumber brand di
+  [docs/assets/brand](docs/assets/brand/README.md), panduan visual di atas.
 
 ## 0.2.4: aksesibilitas yang dimulai ulang
 
@@ -74,6 +168,8 @@ pilihan apa pun:
     - **Buat opsi ulang**: opsi siap lokal yang muncul saat layar awal rekaman tampil lagi.
     - **Kirim ke Muse**: kotak keluar yang persisten. Sebuah batch dianggap sampai hanya setelah daemon mengonfirmasi sudah menyimpannya. Frame hanya dikirim dengan opt-in terpisah.
 - **Kapan Muse memakai token**: hanya saat proses Muse membaca sesuatu yang Anda kirim (pesan, batch rekaman) dan saat menjawab. Rekaman, tinjauan, konversi, antrean, opsi siap, pencocokan, dan run lokal semuanya terjadi di ponsel dan tidak memakai token.
+
+</details>
 
 ## Kanal
 
@@ -280,8 +376,8 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 
 ## Belum ada
 
-- Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat. Daftar uji perangkat pertama (berbahasa Inggris) ada di [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
-- **Checkpoint desain ulang 0.2.0 belum diverifikasi di perangkat.** Seret, tempel ke tepi, dan menghindari keyboard pada pegangan tepi; menutup rel saat mengetuk di luar; aksi notifikasi; dan pengambilan keyframe saat merekam baru dinalar dan dites unit di tingkat kebijakan.
+- Baru terverifikasi di satu ponsel Xiaomi/MIUI (Android 13). Waktu gestur, perilaku overlay, dan batas laju tangkapan layar di ROM lain masih perlu diuji di perangkat. Daftar ujinya (berbahasa Inggris) ada di [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
+- **Desain ulang sudah dijalankan di ponsel itu** (seret/tempel tepi, strip hasil afirmasi, jeda/lanjut rekaman melewati restart aksesibilitas, alat rel), tetapi poligon freeform jari manusia, rel lanskap asli, ketahanan latar MIUI jangka panjang, dan beberapa alur backup/share/paket masih belum terverifikasi bersih.
   - Posisi pegangan dan ukuran rel mungkin perlu disetel di layar kecil dan mode lanskap.
   - Di beberapa ROM (MIUI/HyperOS), sinyal app di depan bisa terlambat, jadi pegangan bisa sesaat muncul di atas app yang salah.
 - **Batas rekaman**:
@@ -304,7 +400,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
   - Yang tidak didukung: ColorMatch dengan metode selain 4/40/6, pengenal neural network, pengenal/aksi Custom, StopApp (butuh root), kode tombol lain (volume, power, enter, huruf… tidak bisa diinjeksi lewat aksesibilitas; tidak ada kode tombol untuk quick settings), dan banyak field penyetelan. Node-node ini diimpor sebagai langkah *tanya pengguna* yang ditandai jelas dan dicantumkan di laporan impor, tidak pernah dibuang diam-diam.
   - Paket resource MaaEnd/MAA yang nyata bergantung pada kode kustom dan akan terimpor dengan banyak langkah unsupported. Belum ada yang diuji di perangkat.
 - Di Android 8–10 (tanpa tangkapan layar), langkah keyframe tidak bisa dikenali saat run langsung, dan penantian "frame stable" diganti dengan "tidak ada indikator loading".
-- Runner otomatis masih baru dan belum diverifikasi di perangkat. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.
+- Runner otomatis sudah menjalankan tugas ajar pendek di ponsel uji; run yang lebih panjang belum terverifikasi. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.
 - Restore backup bekerja per storyboard utuh: merge memilih salinan yang lebih baru per id dan tidak menggabungkan langkah satu per satu. Jika passphrase hilang, token harus di-pairing ulang.
 - Unduhan paket lewat `http://` diizinkan tetapi ditandai tidak terenkripsi. Sertakan SHA-256 yang diharapkan saat memasang dari URL.
 - Tangkapan layar daemon berupa JPEG tunggal sesuai permintaan (lebar maks. 720 px, satu per detik, hanya Android 11+). Frame tidak di-stream. Deteksi kata sandi bergantung pada aplikasi yang menandai kolomnya sebagai kolom kata sandi di aksesibilitas, jadi papan PIN yang digambar sendiri atau kata sandi yang tampil sebagai teks biasa **tidak** terdeteksi. Overlay milik Muse Bridge bisa ikut terlihat di gambar. Pohon layout yang sangat besar (> 2400 node) dianggap "mungkin berisi kata sandi" dan ditolak.
@@ -317,8 +413,8 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
   - **Data tersimpan**: nama langkah, catatan riwayat versi, dan metadata paket tetap dalam bahasa saat dibuat. Nama langkah hasil ajar dibuat dalam bahasa yang aktif saat mengajar.
   - **Istilah teknis yang sengaja dipertahankan**: daemon, storyboard, keyframe, overlay, backup, allowlist, token, sandbox, replay, shadow, nama tingkat risiko (`navigation` / `normal` / `risky`), dan jenis edge graph (`next` / `interrupt` / `on_error`). Perintah shell di halaman ADB juga tidak diubah.
   - **Bagian yang mengikuti bahasa sistem**: deskripsi layanan aksesibilitas di Pengaturan Android dan nama kanal notifikasi mengikuti bahasa sistem ponsel (resource Inggris atau Indonesia), bukan pengaturan di aplikasi.
-  - Teks bahasa Indonesia belum dicek di perangkat nyata. Kalimat panjang bisa terpotong ke baris berikutnya dengan cara yang berbeda.
-- Token pairing dienkripsi saat disimpan dengan kunci AES-GCM dari Android Keystore. Ini hanya melindungi salinan yang tersimpan di ponsel ini. Enkripsi ini tidak mengamankan jaringan (TLS tetap belum ada, lihat di atas), dan tidak melindungi dari apa pun yang bisa menjalankan kode sebagai aplikasi ini di ponsel yang tidak terkunci. Jika kunci Keystore hilang atau tidak valid lagi, dasbor menampilkan *Pairing token: needs re-entry* dan Anda perlu mengetik ulang token. Token teks biasa dari versi lama dienkripsi saat pertama kali dibaca. Jika Keystore tidak bisa dipakai, token dianggap belum diisi; token tidak pernah disimpan sebagai teks biasa. Belum diverifikasi di perangkat nyata.
+  - UI bahasa Indonesia sudah dipakai di ponsel uji; kalimat panjang masih bisa terpotong berbeda di layar lebih kecil.
+- Token pairing dienkripsi saat disimpan dengan kunci AES-GCM dari Android Keystore. Ini hanya melindungi salinan yang tersimpan di ponsel ini. Enkripsi ini tidak mengamankan jaringan (TLS tetap belum ada, lihat di atas), dan tidak melindungi dari apa pun yang bisa menjalankan kode sebagai aplikasi ini di ponsel yang tidak terkunci. Jika kunci Keystore hilang atau tidak valid lagi, dasbor menampilkan *Pairing token: needs re-entry* dan Anda perlu mengetik ulang token. Token teks biasa dari versi lama dienkripsi saat pertama kali dibaca. Jika Keystore tidak bisa dipakai, token dianggap belum diisi; token tidak pernah disimpan sebagai teks biasa. Isian token ter-masking dan pairing Keystore terverifikasi di ponsel uji.
 
 ## Lisensi
 

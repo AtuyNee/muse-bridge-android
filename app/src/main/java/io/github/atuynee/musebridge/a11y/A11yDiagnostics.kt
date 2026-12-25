@@ -234,7 +234,7 @@ object A11yDiag {
             generation = MuseAccessibilityService.generation,
             bound = MuseAccessibilityService.instance != null,
             listed = s.first, a11yFlag = s.second, others = s.third,
-            rec = TimelineRecorder.state, recReason = TimelineRecorder.pauseReason,
+            rec = TimelineRecorder.state, recReason = TimelineRecorder.display(ctx).wireReason,
             batteryExempt = batteryExempt(ctx), backgroundRestricted = backgroundRestricted(ctx)
         )
     }

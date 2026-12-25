@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-label="Muse Bridge mark">
+  <title>Muse Bridge mark</title>
+  <rect width="108" height="108" fill="#14161A"/>
+  <!-- Original mark: a ring (readiness) opened on the right, a rail leaving through the
+       gap, and the orange edge tab it reaches. No third-party artwork. -->
+  <path d="M62.55 40.87 A21 21 0 1 0 62.55 67.13" fill="none" stroke="#ECE6DA" stroke-width="8"/>
+  <path d="M60 54 H75" fill="none" stroke="#ECE6DA" stroke-width="8"/>
+  <rect x="75" y="41" width="9" height="26" fill="#FF6A1A"/>
+</svg>

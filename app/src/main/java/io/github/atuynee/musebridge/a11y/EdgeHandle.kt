@@ -127,7 +127,7 @@ object HandleController {
      */
     private fun notifyWithoutService(ctx: Context) {
         val rec = TimelineRecorder.state
-        HandleNotifier.update(ctx, wanted = rec != RecState.OFF, hidden = false, rec = rec, restarting = TimelineRecorder.autoPaused)
+        HandleNotifier.update(ctx, wanted = rec != RecState.OFF, hidden = false, display = TimelineRecorder.display(ctx))
     }
 
     fun onForeground(svc: MuseAccessibilityService, pkg: String) {
@@ -174,7 +174,9 @@ object HandleController {
             newestIncomingAt = maxOf(OptionCenter.newestAt(ctx), MessageCenter.newestIncomingAt(ctx)),
             now = now, hiddenUntil = hiddenUntil, finishedAt = finishedAt,
             lastExpandedAt = lastExpandedAt, unstable = unstable, keyframes = s.keyframeCount, unmarked = s.unmarked,
-            result = OptionCenter.currentResult(now, finishedAt)
+            result = OptionCenter.currentResult(now, finishedAt),
+            recPauseReason = TimelineRecorder.pauseReason, recAutoPaused = TimelineRecorder.autoPaused,
+            recServiceAway = TimelineRecorder.serviceAway
         )
     }
 
@@ -203,7 +205,7 @@ object HandleController {
         val svc = MuseAccessibilityService.instance ?: run { appCtx?.let { notifyWithoutService(it) }; return }
         val i = inputs(svc)
         val v = HandlePolicy.view(i)
-        HandleNotifier.update(svc.applicationContext, HandlePolicy.notifyWanted(i), i.now < hiddenUntil, i.rec)
+        HandleNotifier.update(svc.applicationContext, HandlePolicy.notifyWanted(i), i.now < hiddenUntil, i.recDisplay)
         scheduleResultExpiry(i)
         if (v.mode == HandleMode.GONE) {
             // Never pull the tab from under a finger that is dragging it (e.g. a result expiring
@@ -462,7 +464,8 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             resultBox.visibility = View.VISIBLE
         } else resultBox.visibility = View.GONE
         stripe.setBackgroundColor(stripeColor())
-        val state = tr("handle.glyph_${v.glyph.name.lowercase()}")
+        val state = if (r == null && v.recDisplay.kind != io.github.atuynee.musebridge.engine.RecDisplayKind.STOPPED)
+            tr(v.recDisplay.labelKey) else tr("handle.glyph_${v.glyph.name.lowercase()}")
         tab.contentDescription = if (r != null) tr("handle.cd_result", state, r.label) else tr("handle.cd", state, v.badge)
         if (v.pulse && !pulseOn) startPulse()
         if (!v.canExpand && expanded) collapse()
@@ -685,7 +688,9 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
 
         // Header: state + app in front.
         val fgShort = HandleController.lastFg.substringAfterLast('.').ifEmpty { "—" }
-        content.addView(Flat.micro(ctx, "MUSE BRIDGE · " + tr("handle.glyph_${view.glyph.name.lowercase()}"), Flat.BONE))
+        val headState = if (view.recDisplay.kind != io.github.atuynee.musebridge.engine.RecDisplayKind.STOPPED)
+            tr(view.recDisplay.labelKey) else tr("handle.glyph_${view.glyph.name.lowercase()}")
+        content.addView(Flat.micro(ctx, "MUSE BRIDGE · " + headState, Flat.BONE))
         content.addView(TextView(ctx).apply {
             text = if (view.mode == HandleMode.DIMMED) tr("rail.not_allowed", fgShort) else tr("rail.app", fgShort)
             setTextColor(if (view.mode == HandleMode.DIMMED) Flat.WARN else Flat.MUTE)
@@ -933,9 +938,9 @@ object HandleNotifier {
     const val ACTION_ESTOP = "io.github.atuynee.musebridge.HANDLE_ESTOP"
     private var lastKey: String? = null
 
-    /** [restarting] = the accessibility service is away (no handle); the text says so instead of "recording". */
-    fun update(ctx: Context, wanted: Boolean, hidden: Boolean, rec: RecState, restarting: Boolean = false) {
-        val key = "$wanted|$hidden|${rec.wire}|$restarting|${I18n.lang}"
+    /** Text follows [display] exactly, so automation-paused never reads as actively recording. */
+    fun update(ctx: Context, wanted: Boolean, hidden: Boolean, display: io.github.atuynee.musebridge.engine.RecDisplay) {
+        val key = "$wanted|$hidden|${display.kind}|${display.automationPaused}|${I18n.lang}"
         if (key == lastKey) return
         lastKey = key
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
@@ -948,13 +953,9 @@ object HandleNotifier {
             PendingIntent.getBroadcast(ctx, code, Intent(ctx, HandleActionReceiver::class.java).setAction(a),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
         val open = PendingIntent.getActivity(ctx, 10, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val text = when {
-            restarting && rec != RecState.OFF -> tr("hn.rec_restarting", RecChurn.RESUME_WINDOW_MS / 1000)
-            rec == RecState.RECORDING -> tr("hn.recording")
-            rec == RecState.PAUSED -> tr("hn.rec_paused")
-            hidden -> tr("hn.hidden")
-            else -> tr("hn.active")
-        }
+        val text = if (display.kind == io.github.atuynee.musebridge.engine.RecDisplayKind.RESTARTING)
+            tr(display.notificationKey(hidden), RecChurn.RESUME_WINDOW_MS / 1000)
+        else tr(display.notificationKey(hidden))
         val b = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_bridge)
             .setContentTitle(tr("hn.title"))

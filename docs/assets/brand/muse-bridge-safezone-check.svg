@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <title>Adaptive-icon safe-zone check (review overlay, not shipped in the app)</title>
+  <rect width="108" height="108" fill="#14161A"/>
+  <path d="M62.55 40.87 A21 21 0 1 0 62.55 67.13" fill="none" stroke="#ECE6DA" stroke-width="8"/>
+  <path d="M60 54 H75" fill="none" stroke="#ECE6DA" stroke-width="8"/>
+  <rect x="75" y="41" width="9" height="26" fill="#FF6A1A"/>
+  <circle cx="54" cy="54" r="33" fill="none" stroke="#FF6A1A" stroke-width="0.7" stroke-dasharray="2 2"/>
+  <rect x="21" y="21" width="66" height="66" fill="none" stroke="#ECE6DA" stroke-width="0.7" stroke-dasharray="2 2"/>
+</svg>

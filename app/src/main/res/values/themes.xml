@@ -5,7 +5,7 @@
     <color name="mb_surface">#191C21</color>
     <color name="mb_bone">#ECE6DA</color>
     <color name="mb_orange">#FF6A1A</color>
-    <color name="ic_bg">#FFE3EE</color>
+    <color name="ic_bg">#14161A</color>
 
     <style name="Theme.MuseBridge" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/mb_bg</item>

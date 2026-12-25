@@ -24,6 +24,8 @@ import io.github.atuynee.musebridge.engine.HandlePolicy
 import io.github.atuynee.musebridge.engine.NRect
 import io.github.atuynee.musebridge.engine.RawEvent
 import io.github.atuynee.musebridge.engine.RecEnv
+import io.github.atuynee.musebridge.engine.RecDisplay
+import io.github.atuynee.musebridge.engine.RecDisplayPolicy
 import io.github.atuynee.musebridge.engine.RecState
 import io.github.atuynee.musebridge.engine.RecorderLogic
 import io.github.atuynee.musebridge.engine.Recording
@@ -66,7 +68,8 @@ object TimelineRecorder {
         private set
     @Volatile var current: Recording? = null
         private set
-    /** Why the recording is paused: "user", "paused" (automation), or [RecChurn.REASON_RESTARTING]; null unless PAUSED. */
+    /** Why the recorder itself is paused: "user" or [RecChurn.REASON_RESTARTING]; null unless PAUSED.
+     *  Automation pause does not pause the recorder; it is reported via [display] instead. */
     @Volatile var pauseReason: String? = null
         private set
     /** The pause came from a service disconnect (resumes by itself), not from the user. */
@@ -98,6 +101,18 @@ object TimelineRecorder {
 
     val events: Int get() = logic.events
     val frames: Int get() = logic.frames
+    /** The accessibility service went away while a recording was running or paused. */
+    val serviceAway: Boolean get() = goneAt > 0
+
+    /** The one honest recording label every surface (home, timeline, rail, notification,
+     *  daemon status, diagnosis) derives from; see [RecDisplayPolicy]. */
+    fun display(ctx: Context): RecDisplay {
+        val st = BridgeSettings(ctx)
+        return RecDisplayPolicy.of(state, pauseReason, autoPaused, serviceAway, st.paused, st.killSwitch)
+    }
+
+    /** Automation pause/resume changed what the recording means: refresh every listener. */
+    fun envChanged() = changed()
 
     fun addListener(l: () -> Unit) { if (l !in listeners) listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }

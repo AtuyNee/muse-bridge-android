@@ -12,6 +12,7 @@ import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.engine.BatchStatus
 import io.github.atuynee.musebridge.engine.Instruction
+import io.github.atuynee.musebridge.engine.RecDisplayKind
 import io.github.atuynee.musebridge.engine.RecState
 import io.github.atuynee.musebridge.engine.Recording
 import io.github.atuynee.musebridge.engine.TimelineConvert
@@ -86,36 +87,66 @@ class TimelineActivity : Activity() {
 
     private fun renderList() {
         val p = Flat.panel(body, tr("tl.recorder"))
-        val state = TimelineRecorder.state
-        p.addView(Flat.status(this, when (state) { RecState.RECORDING -> true; RecState.PAUSED -> null; RecState.OFF -> null },
-            when (state) {
-                RecState.OFF -> tr("tl.state_off")
-                RecState.RECORDING -> tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
-                RecState.PAUSED -> if (TimelineRecorder.autoPaused)
-                    tr("tl.state_restarting", TimelineRecorder.events, io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
-                else tr("tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames)
-            }))
-        when (state) {
-            RecState.OFF -> {
+        val d = TimelineRecorder.display(this)
+        p.addView(Flat.status(this, when (d.kind) {
+            RecDisplayKind.RECORDING -> true
+            RecDisplayKind.STOPPING -> false
+            else -> null
+        }, when (d.kind) {
+            RecDisplayKind.STOPPED -> tr("tl.state_off")
+            RecDisplayKind.RECORDING -> tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
+            RecDisplayKind.PAUSED_AUTOMATION -> tr("tl.state_paused_automation", TimelineRecorder.events, TimelineRecorder.frames)
+            RecDisplayKind.PAUSED_USER -> tr("tl.state_paused_user", TimelineRecorder.events, TimelineRecorder.frames)
+            RecDisplayKind.RESTARTING -> tr("tl.state_restarting", TimelineRecorder.events,
+                io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
+            RecDisplayKind.STOPPING -> tr("tl.state_stopping")
+        }))
+        if (d.automationPaused && d.kind != RecDisplayKind.PAUSED_AUTOMATION && d.kind != RecDisplayKind.STOPPED && d.kind != RecDisplayKind.STOPPING)
+            p.addView(Flat.caption(this, tr("tl.rec_automation_note")))
+        if (d.kind == RecDisplayKind.PAUSED_AUTOMATION)
+            p.addView(Flat.caption(this, tr("tl.rec_cap_note")))
+        fun resumeAutomation() = Flat.button(this, tr("common.resume_automation"), Flat.Kind.PRIMARY) {
+            io.github.atuynee.musebridge.bridge.Safety.setPaused(this, false, "timeline")
+            render()
+        }
+        when (d.kind) {
+            RecDisplayKind.STOPPED -> {
+                if (d.automationPaused) {
+                    p.addView(Flat.caption(this, tr("tl.start_waiting_note")))
+                    p.addView(resumeAutomation())
+                }
                 p.addView(Flat.micro(this, tr("tl.frames_label")))
                 p.addView(Flat.choice(this, listOf(tr("tl.frames_off"), tr("tl.frames_on")), if (settings.recordFrames) 1 else 0, 2) { i ->
                     settings.recordFrames = i == 1
                     render()
                 })
-                p.addView(Flat.button(this, tr("tl.start"), Flat.Kind.PRIMARY) {
+                p.addView(Flat.button(this, tr(if (d.automationPaused) "tl.start_waiting" else "tl.start"), Flat.Kind.PRIMARY) {
                     val err = TimelineRecorder.start(this, settings.recordFrames)
                     if (err != null) Flat.toast(this, err) else {
-                        Flat.toast(this, tr("tl.started_toast"))
+                        Flat.toast(this, tr(if (settings.paused) "tl.started_waiting_toast" else "tl.started_toast"))
                         moveTaskToBack(true)
                     }
                 })
             }
-            RecState.RECORDING -> p.addView(Flat.row(this,
+            RecDisplayKind.RECORDING -> p.addView(Flat.row(this,
                 Flat.button(this, tr("rail.rec_pause")) { TimelineRecorder.pause(this) },
                 Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) }))
-            RecState.PAUSED -> p.addView(Flat.row(this,
-                Flat.button(this, tr("rail.rec_resume")) { TimelineRecorder.resume(this)?.let { Flat.toast(this, it) } },
-                Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) }))
+            RecDisplayKind.PAUSED_AUTOMATION -> {
+                p.addView(resumeAutomation())
+                p.addView(Flat.row(this,
+                    Flat.button(this, tr("rail.rec_pause")) { TimelineRecorder.pause(this) },
+                    Flat.button(this, tr("rail.rec_stop")) { TimelineRecorder.stop(this) }))
+            }
+            RecDisplayKind.PAUSED_USER -> {
+                if (d.automationPaused) p.addView(resumeAutomation())
+                p.addView(Flat.row(this,
+                    Flat.button(this, tr("rail.rec_resume")) { TimelineRecorder.resume(this)?.let { Flat.toast(this, it) } },
+                    Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) }))
+            }
+            RecDisplayKind.RESTARTING, RecDisplayKind.STOPPING -> {
+                if (d.offerResumeAutomation) p.addView(resumeAutomation())
+                p.addView(Flat.button(this, tr("rail.rec_stop"), Flat.Kind.PRIMARY) { TimelineRecorder.stop(this) })
+            }
         }
         p.addView(Flat.caption(this, tr("tl.limits")))
         body.addView(Trail.notice(this, tr("tl.privacy")))

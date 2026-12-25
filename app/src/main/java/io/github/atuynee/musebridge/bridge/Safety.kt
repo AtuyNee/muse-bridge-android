@@ -42,6 +42,7 @@ object Safety {
             MuseAccessibilityService.instance?.executor?.cancelAll()
             io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("paused")
         }
+        io.github.atuynee.musebridge.record.TimelineRecorder.envChanged()
         io.github.atuynee.musebridge.a11y.HandleController.refresh()
         BridgeHub.log(if (paused) "automation PAUSED ($reason)" else "automation resumed ($reason)")
         BridgeHub.send(statusMsg(ctx))
@@ -78,6 +79,8 @@ object Safety {
         AffirmationOverlay.dismiss()
         io.github.atuynee.musebridge.run.AutoRunner.stopCurrent("stopped by daemon")
         MuseAccessibilityService.instance?.executor?.cancelAll()
+        io.github.atuynee.musebridge.record.TimelineRecorder.envChanged()
+        io.github.atuynee.musebridge.a11y.HandleController.refresh()
         BridgeHub.log("stopped by daemon ($reason)")
         stopBridge(ctx)
     }
@@ -97,7 +100,7 @@ object Safety {
             // Churn diagnosis: transitions, causes, counters; no screen data, no other packages.
             a11yDiag = runCatching { io.github.atuynee.musebridge.a11y.A11yDiag.summary(ctx) }.getOrNull(),
             recording = io.github.atuynee.musebridge.record.TimelineRecorder.state.wire,
-            recordingReason = io.github.atuynee.musebridge.record.TimelineRecorder.pauseReason
+            recordingReason = io.github.atuynee.musebridge.record.TimelineRecorder.display(ctx).wireReason
         )
     }
 

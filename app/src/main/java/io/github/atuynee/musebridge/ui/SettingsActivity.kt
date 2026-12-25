@@ -44,6 +44,8 @@ class SettingsActivity : Activity() {
     private lateinit var safety: LinearLayout
     private lateinit var logView: TextView
     private lateinit var diagView: TextView
+    private lateinit var diagToggle: TextView
+    private var diagExpanded = false
     private val main = Handler(Looper.getMainLooper())
     private val listener: () -> Unit = { runOnUiThread { if (!isFinishing) refreshDynamic() } }
     /** Channel status must never be stale: a11y connect/disconnect has no listener, so poll while visible. */
@@ -59,7 +61,11 @@ class SettingsActivity : Activity() {
     private fun dynSig(): String = listOf(
         MuseAccessibilityService.instance != null, MuseAccessibilityService.isEnabledInSettings(this),
         BridgeHub.conn, BridgeHub.connDetail, settings.paused, settings.daemonScreenshots, settings.isConfigured,
-        settings.adbStatus, BridgeHub.recentLog(1).joinToString()
+        settings.adbStatus, BridgeHub.recentLog(1).joinToString(),
+        // Selection state: when the user lets go of a selection, the next tick may refresh text.
+        if (::diagView.isInitialized) diagView.hasSelection() else false,
+        if (::logView.isInitialized) logView.hasSelection() else false,
+        io.github.atuynee.musebridge.a11y.A11yDiag.lines(1).joinToString()
     ).joinToString("|")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,10 +178,10 @@ class SettingsActivity : Activity() {
         log.addView(logView)
 
         // Accessibility churn diagnosis: bounded, persistent, no screen data (see A11yDiag).
+        // Actions sit above the text and the text starts as a short preview, so Copy/Clear are
+        // never pushed below the viewport by a long report (no nested scroll trap either).
         val diag = Flat.panel(col, tr("diag.panel"))
         diag.addView(Flat.caption(this, tr("diag.caption")))
-        diagView = Flat.label(this, "", mono = true, sizeSp = 10.5f)
-        diag.addView(diagView)
         diag.addView(Flat.row(this,
             Flat.button(this, tr("diag.copy")) {
                 val cm = getSystemService(android.content.ClipboardManager::class.java)
@@ -187,6 +193,13 @@ class SettingsActivity : Activity() {
                 refreshDynamic()
             }
         ))
+        diagToggle = Flat.button(this, tr("diag.show_all"), Flat.Kind.QUIET) {
+            diagExpanded = !diagExpanded
+            refreshDynamic()
+        }
+        diag.addView(diagToggle)
+        diagView = Flat.label(this, "", mono = true, sizeSp = 10.5f)
+        diag.addView(diagView)
         col.addView(Flat.caption(this, tr("dash.footer")))
     }
 
@@ -313,17 +326,24 @@ class SettingsActivity : Activity() {
         })
         safety.addView(Flat.caption(this, tr("dash.estop_caption")))
 
-        logView.text = BridgeHub.recentLog(15).joinToString("\n").ifEmpty { tr("dash.log_empty") }
-        diagView.text = diagText()
+        setSelectableText(logView, BridgeHub.recentLog(15).joinToString("\n").ifEmpty { tr("dash.log_empty") })
+        diagToggle.text = tr(if (diagExpanded) "diag.show_less" else "diag.show_all")
+        setSelectableText(diagView, diagText())
     }
 
-    /** Key facts first (generation, bound/listed, last cause, counts), then the newest transitions. */
+    /** Never stomp a selection the user is copying from; unchanged text is not re-set either. */
+    private fun setSelectableText(view: TextView, text: String) {
+        if (view.text.toString() != text && !view.hasSelection()) view.text = text
+    }
+
+    /** Key facts first, then the newest transitions: 4 in preview, 12 expanded. Copy is full. */
     private fun diagText(): String {
         val s = io.github.atuynee.musebridge.a11y.A11yDiag.summary(this)
-        val head = listOf("gen", "bound", "listed", "a11y_flag", "others", "rec", "rec_reason", "last_disconnect",
+        val keys = listOf("gen", "bound", "listed", "a11y_flag", "others", "rec", "rec_reason", "last_disconnect",
             "last_gap_ms", "disconnects", "crashes", "last_exit", "last_exception", "last_trigger", "battery_exempt", "bg_restricted", "pid", "proc_uptime_s")
-            .mapNotNull { k -> s[k]?.let { "$k=$it" } }.joinToString("  ")
-        val lines = io.github.atuynee.musebridge.a11y.A11yDiag.lines(12)
+        val head = keys.mapNotNull { k -> s[k]?.let { "$k=$it" } }
+            .chunked(6).joinToString("\n") { it.joinToString("  ") }
+        val lines = io.github.atuynee.musebridge.a11y.A11yDiag.lines(if (diagExpanded) 12 else 4)
         return head + "\n" + lines.joinToString("\n").ifEmpty { tr("dash.log_empty") }
     }
 }

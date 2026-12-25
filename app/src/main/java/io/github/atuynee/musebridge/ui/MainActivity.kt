@@ -130,13 +130,26 @@ class MainActivity : Activity() {
         // Current work.
         val s = SessionController.state(this)
         if (i.rec != RecState.OFF) {
-            val recLine = when {
-                i.rec == RecState.RECORDING -> tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
-                TimelineRecorder.autoPaused -> tr("tl.state_restarting", TimelineRecorder.events, io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
-                else -> tr("tl.state_paused", TimelineRecorder.events, TimelineRecorder.frames)
+            val d = TimelineRecorder.display(this)
+            val recLine = when (d.kind) {
+                io.github.atuynee.musebridge.engine.RecDisplayKind.RECORDING ->
+                    tr("tl.state_recording", TimelineRecorder.events, TimelineRecorder.frames)
+                io.github.atuynee.musebridge.engine.RecDisplayKind.PAUSED_AUTOMATION ->
+                    tr("tl.state_paused_automation", TimelineRecorder.events, TimelineRecorder.frames)
+                io.github.atuynee.musebridge.engine.RecDisplayKind.RESTARTING ->
+                    tr("tl.state_restarting", TimelineRecorder.events, io.github.atuynee.musebridge.engine.RecChurn.RESUME_WINDOW_MS / 1000)
+                io.github.atuynee.musebridge.engine.RecDisplayKind.STOPPING -> tr("tl.state_stopping")
+                else -> tr("tl.state_paused_user", TimelineRecorder.events, TimelineRecorder.frames)
+            } + if (d.automationPaused && d.kind != io.github.atuynee.musebridge.engine.RecDisplayKind.PAUSED_AUTOMATION &&
+                d.kind != io.github.atuynee.musebridge.engine.RecDisplayKind.STOPPING)
+                "\n" + tr("tl.rec_automation_note") else ""
+            val actions = mutableListOf<Pair<String, () -> Unit>>()
+            if (d.offerResumeAutomation) actions += tr("common.resume_automation") to {
+                io.github.atuynee.musebridge.bridge.Safety.setPaused(this, false, "home recording ticket"); render()
             }
+            actions += tr("home.open_timeline") to { open(TimelineActivity::class.java) }
             body.addView(Trail.ticket(this, "REC", TimelineRecorder.current?.name ?: tr("tl.title"), recLine,
-                Flat.ORANGE, listOf(tr("home.open_timeline") to { open(TimelineActivity::class.java) })))
+                Flat.ORANGE, actions))
         }
         if (s.active) {
             val status = SessionController.statusMessage.ifEmpty { tr("session.next", tr("session.next_${SessionController.next(this).wire}")) }

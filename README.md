@@ -1,5 +1,7 @@
 # Muse Bridge (Android)
 
+<p align="center"><img src="docs/assets/readme/hero.png" alt="Muse Bridge logo plate: a bone ring opened on the right, a rail leaving through the gap to an orange edge tab, on a charcoal ticket plate" width="720"></p>
+
 [Bahasa Indonesia](README.id.md)
 
 Muse Bridge is a native Android companion app that bridges an AI agent ("Muse") running on
@@ -7,11 +9,99 @@ another machine to your phone. Phone-control sessions get faster and cheaper bec
 phone sends compact structured data instead of screenshots, and you can confirm actions with
 a single tap.
 
-> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.4).** CI builds the debug APK and runs the engine and
-> daemon unit tests. Nothing here has been **verified on a real device yet**. Expect rough
-> edges. See "Not yet" below.
+> **Status: 0.2.5, tested on one real device, still rough.** The core flows (edge tab/rail,
+> affirmations, timeline recording, teach/shadow/run, daemon pairing) have been exercised on
+> a Xiaomi/MIUI phone (Android 13) across the 0.2.x checkpoints; other flows are covered by
+> unit tests only. It is not yet "usable" end to end — see "Not yet" below and
+> [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md) for what was actually verified.
 
-*Screenshots: placeholder. They will be added once the app has been run on a device.*
+## What it looks like
+
+Device screenshots below are from that phone (UI in Indonesian where shown, cropped to remove
+the status bar); the Home image is an offline design render with sample data, labelled as
+such, and will be replaced by a device screenshot. Orange is the one accent: the primary
+action, or the thing waiting for you. Mono micro-labels are state, not decoration.
+
+### Setup (once)
+
+Install the APK, then in **Settings**: pick a language, turn on the accessibility service
+(Android will ask; the app cannot switch itself on), allow the apps Muse may see, and pair
+the daemon (host/port + token; the token is stored encrypted). Home then shows one readiness
+ring and one primary action — setup stays out of the way until it blocks something.
+
+<p align="center"><img src="docs/assets/readme/home-render.webp" alt="Offline design render (not a device screenshot) of the Lone Trail Home: readiness ring, last work ticket, record a new task, and numbered task doors" width="280"></p>
+
+*Home — offline design render with sample data, not a device screenshot.*
+
+### Edge tab and rail
+
+A small tab sits on a screen edge over the app in front. It never takes keyboard focus and
+never covers the screen. Tap it and the rail opens: Capture, Mark, Run, Shadow, Messages,
+Hide 5 min, Finish. The header says the honest state (ready, recording, recording paused by
+automation, …). Drag the tab to either edge; long-press is the escape menu.
+
+<p align="center"><img src="docs/assets/readme/rail-device.webp" alt="Device screenshot (0.2.4): the rail open over Android Settings with Capture, Mark, Run, Shadow, Messages, Hide 5 min and Finish; the tab is on the left edge here and can sit on either edge" width="320"></p>
+
+*Rail over Settings — device screenshot, 0.2.4. The tab can sit on either edge.*
+
+### Affirmation: one tap, local plan
+
+When Muse needs a decision it sends ready options, each carrying its local action plan,
+risk and expiry. One tap runs the plan on the phone at once — no waiting for the agent to
+think again. Ignoring or timing out runs nothing. The tab then shows the result strip
+(Running / Done / Answered / Not done / Timed out).
+
+<p align="center"><img src="docs/assets/readme/affirmation-device.webp" alt="Device screenshot (0.2.1): an affirmation card asking in Indonesian 'Buka Bluetooth?' (Open Bluetooth?) with an orange executable choice, an answer-only choice, and Not now" width="420"></p>
+
+*Affirmation card — device screenshot, 0.2.1 (Indonesian UI: "Open Bluetooth?").*
+
+### Recording and timeline
+
+Recording is explicit and continuous: allowlisted apps only, gaps where you left the
+allowlist or paused, never typed text or passwords. Labels distinguish *Recording*,
+*Paused by you*, *Paused by automation* (started while automation is paused: it waits and
+captures nothing until you resume automation) and *Accessibility restarting*. Afterwards,
+review the timeline, select a range, and turn it into a task, a local repeat option, or a
+batch for Muse.
+
+<p align="center"><img src="docs/assets/readme/timeline-device.webp" alt="Device screenshot: timeline review of a 14-event Settings recording with Make task, Make repeat option, Send to Muse, and grouped layout, screen, scroll and tap events" width="320"></p>
+
+*Timeline review — device screenshot (status bar cropped out).*
+
+### Shadow and Run
+
+**Shadow** checks a taught task against the live screen and taps nothing: it reports
+*Would act* / *Would wait* with the match score (0.89 ACT above means the step matched well
+enough to act). **Run** executes the same steps for real, re-checking conditions before
+every action and stopping to ask when the screen does not match.
+
+<p align="center"><img src="docs/assets/readme/shadow-device.webp" alt="Device screenshot (0.2.3): Shadow mode panel saying taps nothing, would-run steps with ACT match scores, Check screen and Cancel" width="520"></p>
+
+*Shadow check — device screenshot, 0.2.3. Nothing was tapped.*
+
+### Diagnosis
+
+Settings keeps an accessibility diagnosis: connects/disconnects with their likely cause
+(last 80 transitions, kept across restarts), with **Copy report** and **Clear** above a
+short preview you can expand. No screen content, typed text or other apps' names. The
+daemon sees the same summary in `status.a11y_diag` (console: `diag`).
+
+<details>
+<summary>Release notes (0.2.5 and earlier checkpoints)</summary>
+
+## 0.2.5: honest recording labels, diagnosis actions, branding
+
+- **Recording labels tell the truth.** A recording started (or left running) while automation
+  is paused now reads *Paused by automation — not capturing* on Home, Timeline, the rail
+  header, the notification and daemon `status` (`recording_reason: "automation_paused"`,
+  wire state unchanged), with a clear **Resume automation** action. *Paused by you*,
+  *Accessibility restarting*, *Stopping* and *Stopped* are distinct; automation is never
+  resumed automatically.
+- **Diagnosis actions are reachable.** Copy report / Clear sit above the report text, which
+  starts as a short preview (expandable), and refreshing never destroys a text selection.
+- **Branding.** Original Lone Trail mark (ring + rail + orange edge tab) as adaptive and
+  monochrome launcher icon and notification silhouette; brand sources in
+  [docs/assets/brand](docs/assets/brand/README.md), visual guide above.
 
 ## 0.2.4: accessibility restarts
 
@@ -73,6 +163,8 @@ once when nothing else was pending, with no sign of what happened. Now, after an
     - **Make repeat option**: a local ready option shown when the recorded start screen is back.
     - **Send to Muse**: a persistent outbox. A batch counts as delivered only when the daemon acks that it stored it. Frames are sent only with a separate opt-in.
 - **When Muse uses tokens**: only when the Muse process reads something you sent (a message, a recording batch) and when it answers. Recording, review, conversion, the queue, ready options, matching and local runs all happen on the phone and use none.
+
+</details>
 
 ## Channels
 
@@ -280,8 +372,8 @@ The app does not request SMS, contacts, location, camera or microphone.
 
 ## Not yet
 
-- Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing. The first-device checklist is in [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
-- **Redesign checkpoint 0.2.0 is unverified on devices.** The edge handle's drag, snap and keyboard avoidance, the outside-tap collapse, the notification actions, and the keyframe capture during recording have only been reasoned about and unit-tested at the policy level.
+- Verified only on one Xiaomi/MIUI phone (Android 13) so far. Gesture timing, overlay behaviour and screenshot rate limits on other ROMs still need device testing. The checklist is in [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
+- **The redesign has been exercised on that one phone** (drag/snap, affirmation result strips, recording pause/resume across accessibility restarts, rail tools), but a human-finger freeform polygon, true landscape rail, long-running MIUI background survival and several backup/share/package flows are still not cleanly verified.
   - The handle position and rail sizes may need tuning on small screens and in landscape.
   - On some ROMs (MIUI/HyperOS) the foreground-app signal can lag, so the handle may briefly appear over the wrong app.
 - **Recording limits**:
@@ -304,7 +396,7 @@ The app does not request SMS, contacts, location, camera or microphone.
   - Not supported: ColorMatch methods other than 4/40/6, neural-network recognisers, Custom recognisers/actions, StopApp (needs root), other key codes (volume, power, enter, letters… cannot be injected through accessibility; there is no key code for quick settings) and many tuning fields. These are imported as clearly marked *ask user* steps and listed in the import report, never silently dropped.
   - Real MaaEnd/MAA resource packs depend on custom code and will import with many unsupported steps. None have been tested on a device yet.
 - On Android 8–10 (no screenshots) keyframe steps cannot be recognised live, and "frame stable" waits fall back to "no loading indicator".
-- The auto runner is new and unverified on devices. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.
+- The auto runner has run a short taught task on the test phone; longer runs are unverified. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.
 - Backups are restored whole-storyboard (merge picks the newer copy per id; it does not merge individual steps). A lost passphrase means the token must be re-paired.
 - Package downloads over `http://` are allowed but flagged as unencrypted. Supply an expected SHA-256 when installing from a URL.
 - Daemon screenshots are single, on-demand JPEGs (max 720 px wide, one per second, Android 11+ only). Frames are not streamed. Password detection relies on apps marking fields as password fields in accessibility, so a custom-drawn PIN pad or a password shown as plain text is **not** detected. Muse Bridge's own overlays can appear in the image. A very large layout tree (> 2400 nodes) is treated as "might contain a password" and refused.
@@ -317,8 +409,8 @@ The app does not request SMS, contacts, location, camera or microphone.
   - **Stored data**: step names, version-history notes, package metadata. These keep the language they were created in. Taught step names are generated in the language active at teach time.
   - **Technical words kept on purpose**: daemon, storyboard, keyframe, overlay, backup, allowlist, token, sandbox, replay, shadow, risk tier names (`navigation` / `normal` / `risky`) and graph edge kinds (`next` / `interrupt` / `on_error`). Shell commands on the ADB page are also unchanged.
   - **System-language surfaces**: the accessibility service description in Android settings and the notification channel name follow the phone's system language (English or Indonesian resources), not the in-app setting.
-  - The Indonesian text has not been reviewed on a real device yet. Long strings may wrap differently.
-- The pairing token is encrypted at rest with an Android Keystore AES-GCM key. That protects the stored copy on this phone only. It does not secure the network (there is still no TLS, see above), and it does not protect against anything that can run code as the app on an unlocked phone. If the Keystore key is lost or invalidated, the dashboard shows *Pairing token: needs re-entry* and you type the token again. Plain-text tokens from older versions are encrypted on first read. If Keystore is unusable, the token is treated as unset; it is never stored in plain text. Not verified on a real device yet.
+  - The Indonesian UI has been used on the test phone; long strings may still wrap differently on smaller screens.
+- The pairing token is encrypted at rest with an Android Keystore AES-GCM key. That protects the stored copy on this phone only. It does not secure the network (there is still no TLS, see above), and it does not protect against anything that can run code as the app on an unlocked phone. If the Keystore key is lost or invalidated, the dashboard shows *Pairing token: needs re-entry* and you type the token again. Plain-text tokens from older versions are encrypted on first read. If Keystore is unusable, the token is treated as unset; it is never stored in plain text. Masked token entry and Keystore pairing were verified on the test phone.
 
 ## License
 

@@ -795,6 +795,14 @@ class A11yDiagTests(unittest.TestCase):
         self.assertNotIn("allowlist", h)
         self.assertIsNone(bd.phone_health(None))
 
+    def test_recording_waiting_for_automation_reason(self):
+        # 0.2.5: recording started while automation is paused keeps wire state "recording"
+        # but says why nothing is captured; the daemon just prints the reason.
+        st = dict(self.STATUS, paused=True, recording="recording", recording_reason="automation_paused")
+        text = "\n".join(bd.format_diag(st))
+        self.assertIn("recording=recording", text)
+        self.assertIn("reason=automation_paused", text)
+
     def test_console_diag_requests_status(self):
         sent = []
         c = bd.Console(None, send=lambda m: sent.append(m) or True, out=lambda s: None)

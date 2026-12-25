@@ -18,6 +18,54 @@ enum class RecState(val wire: String) {
     }
 }
 
+/**
+ * What a recording honestly looks like to the user and the daemon. The recorder's raw
+ * [RecState] is not enough: a recording started (or left running) while automation is paused
+ * captures nothing but a gap, and a user pause must not be relabelled by a later automation
+ * pause. Priority: stopped, stopping (kill switch), accessibility restarting (the 90 s window
+ * is the urgent fact), paused by the user, paused by automation, recording.
+ */
+enum class RecDisplayKind { STOPPED, RECORDING, PAUSED_AUTOMATION, PAUSED_USER, RESTARTING, STOPPING }
+
+data class RecDisplay(
+    val kind: RecDisplayKind,
+    /** Daemon/diagnosis `recording_reason`; null while actively recording or stopped. */
+    val wireReason: String?,
+    /** Automation is paused too, even when a more urgent label wins. */
+    val automationPaused: Boolean,
+    /** Offer one explicit tap to resume automation; never resume it automatically. */
+    val offerResumeAutomation: Boolean
+) {
+    /** Short label key for the rail header / content description. */
+    val labelKey: String get() = "rec.display_${kind.name.lowercase()}"
+    /** Ongoing-notification text key; [hidden] only matters when no recording is running. */
+    fun notificationKey(hidden: Boolean): String = when (kind) {
+        RecDisplayKind.RECORDING -> "hn.recording"
+        RecDisplayKind.PAUSED_AUTOMATION -> "hn.rec_automation_paused"
+        RecDisplayKind.PAUSED_USER -> "hn.rec_user_paused"
+        RecDisplayKind.RESTARTING -> "hn.rec_restarting"
+        RecDisplayKind.STOPPING -> "hn.rec_stopping"
+        RecDisplayKind.STOPPED -> if (hidden) "hn.hidden" else "hn.active"
+    }
+}
+
+object RecDisplayPolicy {
+    const val REASON_AUTOMATION_PAUSED = "automation_paused"
+
+    fun of(state: RecState, pauseReason: String?, autoPaused: Boolean, serviceAway: Boolean,
+           automationPaused: Boolean, killSwitch: Boolean): RecDisplay = when {
+        state == RecState.OFF -> RecDisplay(RecDisplayKind.STOPPED, null, automationPaused, automationPaused)
+        killSwitch -> RecDisplay(RecDisplayKind.STOPPING, "emergency_stop", automationPaused, false)
+        serviceAway || autoPaused || pauseReason == RecChurn.REASON_RESTARTING ->
+            RecDisplay(RecDisplayKind.RESTARTING, RecChurn.REASON_RESTARTING, automationPaused, automationPaused)
+        state == RecState.PAUSED ->
+            RecDisplay(RecDisplayKind.PAUSED_USER, pauseReason ?: "user", automationPaused, automationPaused)
+        automationPaused ->
+            RecDisplay(RecDisplayKind.PAUSED_AUTOMATION, REASON_AUTOMATION_PAUSED, true, true)
+        else -> RecDisplay(RecDisplayKind.RECORDING, null, false, false)
+    }
+}
+
 enum class HandleMode { GONE, NORMAL, DIMMED }
 
 /** Compact state shown on the collapsed tab. RESULT_* = temporary outcome of a ready-option choice. */
@@ -77,8 +125,15 @@ data class HandleInputs(
     val keyframes: Int = 0,
     val unmarked: Int = 0,
     /** Newest choice result (see [ResultPolicy.current]); shown only while [ResultPolicy.visible]. */
-    val result: ChoiceResult? = null
-)
+    val result: ChoiceResult? = null,
+    /** Recorder detail for [RecDisplayPolicy]: why paused, auto-paused by churn, service away. */
+    val recPauseReason: String? = null,
+    val recAutoPaused: Boolean = false,
+    val recServiceAway: Boolean = false
+) {
+    val recDisplay: RecDisplay
+        get() = RecDisplayPolicy.of(rec, recPauseReason, recAutoPaused, recServiceAway, paused, killSwitch)
+}
 
 data class HandleView(
     val mode: HandleMode,
@@ -90,7 +145,9 @@ data class HandleView(
     /** Keyboard is up: stay collapsed and sit above it. */
     val avoidIme: Boolean,
     /** Temporary choice result shown on the tab (null = none). */
-    val result: ChoiceResult? = null
+    val result: ChoiceResult? = null,
+    /** Honest recording label for the rail header (see [RecDisplayPolicy]). */
+    val recDisplay: RecDisplay = RecDisplay(RecDisplayKind.STOPPED, null, false, false)
 ) {
     /** Result strip with a short label next to the glyph; never while the keyboard is up. */
     val wide: Boolean get() = result != null && !avoidIme
@@ -185,16 +242,16 @@ object HandlePolicy {
             i.unstable -> HandleGlyph.UNSTABLE
             // A fresh result is temporary and outranks the steady states for its few seconds.
             result != null -> ResultPolicy.glyph(result)
+            i.recDisplay.kind == RecDisplayKind.RECORDING -> HandleGlyph.RECORDING
+            i.rec != RecState.OFF -> HandleGlyph.REC_PAUSED
             i.paused -> HandleGlyph.PAUSED
-            i.rec == RecState.RECORDING -> HandleGlyph.RECORDING
-            i.rec == RecState.PAUSED -> HandleGlyph.REC_PAUSED
             i.readyOptions > 0 -> HandleGlyph.OPTIONS
             mode == HandleMode.DIMMED -> HandleGlyph.BLOCKED
             else -> HandleGlyph.IDLE
         }
         val badge = (i.unread + i.readyOptions).coerceAtMost(99)
         return HandleView(mode, glyph, badge, pulse = badge > 0 && i.newestIncomingAt > i.lastExpandedAt,
-            canExpand = !ime, avoidIme = ime, result = result)
+            canExpand = !ime, avoidIme = ime, result = result, recDisplay = i.recDisplay)
     }
 
     /**
@@ -238,15 +295,19 @@ object HandlePolicy {
         if (v.mode == HandleMode.GONE) return emptyList()
         val ctx = mutableListOf<RailAction>()
         if (v.mode == HandleMode.DIMMED) {
+            // Resuming automation is a tap on our own rail, not an action on the app in front:
+            // it stays reachable here too, not only in the long-press escape menu.
+            if (i.paused) ctx += RailAction.RESUME_AUTOMATION
             ctx += RailAction.ALLOW_APP
             if (i.rec == RecState.RECORDING) ctx += RailAction.REC_PAUSE
             if (i.rec != RecState.OFF) ctx += RailAction.REC_STOP
         } else {
             if (i.paused) ctx += RailAction.RESUME_AUTOMATION
-            when (i.rec) {
-                RecState.RECORDING -> { ctx += RailAction.REC_PAUSE; ctx += RailAction.REC_STOP }
-                RecState.PAUSED -> { ctx += RailAction.REC_RESUME; ctx += RailAction.REC_STOP }
-                RecState.OFF -> if (i.sessionActive) {
+            when (i.recDisplay.kind) {
+                RecDisplayKind.RECORDING, RecDisplayKind.PAUSED_AUTOMATION -> { ctx += RailAction.REC_PAUSE; ctx += RailAction.REC_STOP }
+                RecDisplayKind.PAUSED_USER -> { ctx += RailAction.REC_RESUME; ctx += RailAction.REC_STOP }
+                RecDisplayKind.RESTARTING, RecDisplayKind.STOPPING -> ctx += RailAction.REC_STOP
+                RecDisplayKind.STOPPED -> if (i.sessionActive) {
                     ctx += RailAction.CAPTURE
                     if (i.unmarked > 0) ctx += RailAction.MARK
                     if (i.keyframes > 0 && !i.paused) ctx += RailAction.RUN

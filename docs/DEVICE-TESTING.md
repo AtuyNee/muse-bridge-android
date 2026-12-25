@@ -1,9 +1,10 @@
 # First-device test checklist
 
-Muse Bridge has only been built and unit tested so far. This checklist is the first real-device
-pass. Work through it in order: later sections assume the earlier ones worked. Tick each box, and
-when something fails, stop and write down what happened (see
-[What to report back](#20-what-to-report-back)) before moving on.
+Muse Bridge has been exercised on one Xiaomi/MIUI phone (Android 13) through the 0.2.4
+checkpoint; this checklist remains the full pass for a new device or ROM, plus targeted
+retests per release. Work through it in order on a first pass: later sections assume the
+earlier ones worked. Tick each box, and when something fails, stop and write down what
+happened (see [What to report back](#21-what-to-report-back)) before moving on.
 
 > **0.2.0 layout change.** The old single dashboard is now three screens with a bottom rail:
 > **Tasks** (slim home), **Library** (storyboards, recordings, packages, tools) and **Settings**
@@ -11,7 +12,8 @@ when something fails, stop and write down what happened (see
 > allowlist, log). Where sections 0–12 say "dashboard", look in **Settings** for setup, connection
 > and safety items, and in **Library → Tools** for feature buttons (Layout viewer, Teach, Sandbox,
 > Affirmation test, Chat, Messages). The session dock is replaced by the **edge handle** (section 14).
-> Sections 13–17 cover what is new in 0.2.0. None of it has been run on a device yet.
+> Sections 13–17 cover what is new in 0.2.0; sections 18–20 are the targeted retests for
+> 0.2.3, 0.2.4 and 0.2.5.
 
 Use a test app you own or a harmless app (Settings, a calculator, a notes app) as the target.
 Do **not** point automation at banking, payment, messaging or account apps during this pass.
@@ -373,13 +375,38 @@ connected. Note the phone clock time (`adb shell date`) at each step so lines ca
   report (no screen content inside). Or use the daemon console `diag`, or the local
   control socket's `status` op (`phone.a11y_diag`).
 
-## 20. What to report back
+## 20. Honest recording labels, diagnosis, branding (0.2.5)
+
+Short targeted pass. Do **not** use `uiautomator dump` during this pass (it is a proven
+accessibility churn trigger); only use it if you are deliberately re-testing churn
+(section 19).
+
+- [ ] Install 0.2.5 over 0.2.4 (`install -r`, same debug signature): data and permissions stay.
+- [ ] Launcher shows the new ring/rail/tab mark; if themed icons are on (Android 13+), the
+      monochrome version is readable. The ongoing notification uses the same silhouette.
+- [ ] Pause automation, then start a recording from Timeline: it says *Paused by automation —
+      not capturing* (not *Recording*) on Timeline, Home, the rail header and the notification,
+      and offers **Resume automation**. Daemon `status` shows `paused: true`,
+      `recording: "recording"`, `recording_reason: "automation_paused"`.
+- [ ] Tap **Resume automation** in the allowlisted app: the label becomes *Recording* and
+      events start landing. Automation was not resumed by itself before the tap.
+- [ ] Pause the recording yourself, then pause automation: the label stays *Paused by you*
+      with a note that automation is also paused; resuming the recording makes it
+      *Paused by automation* until automation is resumed.
+- [ ] Settings → Accessibility diagnosis: **Copy report** and **Clear** are visible above the
+      report preview without scrolling past it; *Show more transitions* expands, *Show fewer*
+      collapses; selecting report text is not destroyed by the 2-second refresh; Copy pastes
+      the full report. Check portrait and landscape / small height.
+- [ ] Stop the recording; checkpoint back to paused automation, daemon stopped, screenshots
+      and keyframes off.
+
+## 21. What to report back
 
 For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.2.4) and the git commit you built from.
+- **Build:** app version (0.2.5) and the git commit you built from.
 - **Accessibility churn:** the *Copy report* text from Settings → Accessibility diagnosis.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
