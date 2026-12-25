@@ -18,8 +18,7 @@ a single tap.
 ## What it looks like
 
 Device screenshots below are from that phone (UI in Indonesian where shown, cropped to remove
-the status bar); the Home image is an offline design render with sample data, labelled as
-such, and will be replaced by a device screenshot. Orange is the one accent: the primary
+the status bar). Orange is the one accent: the primary
 action, or the thing waiting for you. Mono micro-labels are state, not decoration.
 
 ### Setup (once)
@@ -29,9 +28,10 @@ Install the APK, then in **Settings**: pick a language, turn on the accessibilit
 the daemon (host/port + token; the token is stored encrypted). Home then shows one readiness
 ring and one primary action — setup stays out of the way until it blocks something.
 
-<p align="center"><img src="docs/assets/readme/home-render.webp" alt="Offline design render (not a device screenshot) of the Lone Trail Home: readiness ring, last work ticket, record a new task, and numbered task doors" width="280"></p>
+<p align="center"><img src="docs/assets/readme/home-device.webp" alt="Device screenshot (0.2.5): the Lone Trail Tasks home saying 'Needs your answer' with an orange Resume automation action, eight numbered task doors, a recent task, and the 01 Tasks / 02 Library / 03 Settings rail" width="280"></p>
 
-*Home — offline design render with sample data, not a device screenshot.*
+*Home — device screenshot, 0.2.5. Automation is paused and waiting for your answer; the
+recent task is a test storyboard from device testing.*
 
 ### Edge tab and rail
 

@@ -17,9 +17,8 @@ mengonfirmasi aksi dengan satu ketukan.
 
 ## Seperti apa tampilannya
 
-Screenshot perangkat di bawah berasal dari ponsel itu (dipotong agar status bar tidak ikut);
-gambar Home adalah render desain offline dengan data contoh, berlabel jelas, dan akan
-diganti screenshot perangkat. Oranye adalah satu-satunya aksen: aksi utama, atau hal yang
+Screenshot perangkat di bawah berasal dari ponsel itu (dipotong agar status bar tidak ikut).
+Oranye adalah satu-satunya aksen: aksi utama, atau hal yang
 menunggu Anda. Label mikro mono adalah keadaan, bukan dekorasi.
 
 ### Penyiapan (sekali)
@@ -30,9 +29,10 @@ Muse, dan pasangkan daemon (host/port + token; token tersimpan terenkripsi). Hom
 menampilkan satu ring kesiapan dan satu aksi utama — penyiapan tidak menghalangi sampai ia
 benar-benar menghambat sesuatu.
 
-<p align="center"><img src="docs/assets/readme/home-render.webp" alt="Render desain offline (bukan screenshot perangkat) Home Lone Trail: ring kesiapan, tiket pekerjaan terakhir, rekam tugas baru, dan pintu tugas bernomor" width="280"></p>
+<p align="center"><img src="docs/assets/readme/home-device.webp" alt="Screenshot perangkat (0.2.5): Home Tugas Lone Trail bertuliskan 'Needs your answer' dengan aksi oranye Resume automation, delapan pintu tugas bernomor, satu tugas terbaru, dan rel 01 Tasks / 02 Library / 03 Settings" width="280"></p>
 
-*Home — render desain offline dengan data contoh, bukan screenshot perangkat.*
+*Home — screenshot perangkat, 0.2.5. Otomasi sedang dijeda dan menunggu jawaban Anda; tugas
+terbaru adalah storyboard tes dari pengujian perangkat.*
 
 ### Tab tepi dan rel
 
