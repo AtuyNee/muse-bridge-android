@@ -64,7 +64,11 @@ All of these are on the dashboard under **Setup checklist**.
 - [ ] In the daemon console: `state` prints a compact layout tree of the foreground allowlisted app.
 - [ ] `tap 0.5 0.5`, `back` and `taptext <a visible label>` act on the test app.
 - [ ] Open a **non-allowlisted** app and run `state` and `tap 0.5 0.5`: both must be refused.
+- [ ] The dashboard shows *Pairing token: encrypted at rest (Android Keystore)*. Force-stop the app, reopen it, and check that the token field is still filled and **Start bridge** still connects.
+- [ ] Upgrade from an older build (if you have one installed with a saved token): install this build over it, open the dashboard and check *Pairing token: encrypted at rest*. The log says "pairing token migrated…", and the bridge connects without re-entering the token.
 - [ ] Wrong token: stop the bridge, change the token on the phone, start again → the connection must be rejected. Put the right token back.
+- [ ] Optional, if you can safely clear the app's Keystore key (e.g. on an emulator): the dashboard must show *Pairing token: needs re-entry* with no crash, and **Start bridge** must refuse. Re-enter the token, **Save settings**, and it works again. Note your Android version and the result.
+- [ ] Keystore encryption protects only the stored copy on the phone. The daemon channel is still plain TCP, so keep using `adb reverse`, an SSH tunnel or a VPN.
 - [ ] Turn the screen off for 2–3 minutes, then on. Does the bridge reconnect by itself? Note the result (HyperOS/MIUI may have killed it).
 
 ## 4. Layout viewer
@@ -109,7 +113,7 @@ All of these are on the dashboard under **Setup checklist**.
 - [ ] **Backup / Restore** → **Export backup…** → save the zip (leave *Include pairing token* off).
 - [ ] Delete one storyboard, then **Choose backup file…** → the preview lists the contents and checksums → **Merge** → the storyboard is back.
 - [ ] Restore again with **Replace…** and check the warnings in the preview. Automation must still be paused if it was paused before.
-- [ ] Optional: export with *Include pairing token* and a test passphrase, restore it, and confirm a wrong passphrase is refused.
+- [ ] Optional: export with *Include pairing token* and a test passphrase, restore it, and confirm a wrong passphrase is refused. After a correct restore the summary says "token restored (encrypted with Android Keystore)" and the dashboard shows *Pairing token: encrypted at rest*.
 
 ## 10. Share packages and Maa packages
 

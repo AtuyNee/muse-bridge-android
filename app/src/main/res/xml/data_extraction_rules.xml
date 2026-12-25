@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Nothing leaves the device through backup or device transfer: settings hold the daemon token. -->
+<!-- Nothing leaves the device through backup or device transfer: settings hold the daemon token
+     (Keystore-encrypted; the key itself never leaves the device, so a copied blob is useless anyway). -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />

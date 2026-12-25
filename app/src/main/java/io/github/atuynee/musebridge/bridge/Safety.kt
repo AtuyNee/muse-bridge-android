@@ -13,7 +13,12 @@ import io.github.atuynee.musebridge.engine.Msg
 object Safety {
     fun startBridge(ctx: Context): String? {
         val s = BridgeSettings(ctx)
-        if (!s.isConfigured) return "Enter daemon host, port and token first."
+        if (!s.isConfigured) return when (s.tokenState()) {
+            io.github.atuynee.musebridge.engine.TokenState.NEEDS_REENTRY,
+            io.github.atuynee.musebridge.engine.TokenState.KEYSTORE_UNAVAILABLE ->
+                "The stored pairing token can't be read — enter it again and tap Save settings."
+            else -> "Enter daemon host, port and token first."
+        }
         s.bridgeEnabled = true
         val i = Intent(ctx, BridgeService::class.java)
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)

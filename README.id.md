@@ -158,7 +158,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 - **Kill switch:** emergency stop (di dasbor atau notifikasi) menghentikan semuanya dan mematikan layanan aksesibilitas. Anda mengaktifkannya lagi secara manual.
 - **Kolom kata sandi tidak pernah dibaca:** untuk node `isPassword` hanya penanda `p:1` yang dikirim, dan `set_text` tidak pernah menargetkannya. Tangkapan layar daemon ditolak selama ada kolom kata sandi di pohon layout.
 - **Tangkapan layar daemon bersifat opt-in:** mati secara bawaan, hanya Anda yang bisa menyalakannya di dasbor, dimatikan lagi oleh emergency stop, dan tidak pernah dipulihkan dari backup.
-- **Autentikasi token:** challenge–response HMAC-SHA256, sehingga token tidak pernah melintasi jaringan. Token disimpan di penyimpanan privat aplikasi yang dikecualikan dari backup Android dan transfer perangkat. Backup di dalam aplikasi tidak menyertakannya kecuali Anda memilihnya dengan passphrase.
+- **Autentikasi token:** challenge–response HMAC-SHA256, sehingga token tidak pernah melintasi jaringan. Token disimpan di penyimpanan privat aplikasi, dienkripsi dengan kunci Android Keystore, dan dikecualikan dari backup Android dan transfer perangkat. Backup di dalam aplikasi tidak menyertakannya kecuali Anda memilihnya dengan passphrase.
 - **Rencana yang kedaluwarsa:** aksi yang tertunda ditolak alih-alih dijalankan terlambat.
 - **Lokal lebih dulu:** storyboard dan rekaman teach tetap di ponsel kecuali Anda mengirim, membagikan, atau mengekspornya.
 - **Paket adalah data, bukan kode:** JSON dan gambar paket dibaca; file mirip kode dicantumkan lalu diabaikan. Setiap pemasangan dan setiap run yang diminta agen butuh persetujuan Anda.
@@ -183,7 +183,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 - Replay memakai frame rekaman tanpa teks rekaman, jadi syarat teks untuk langkah berisiko hanya diperiksa saat run langsung.
 - Teach mode memakai wilayah persegi tetap di sekitar sentuhan. Perhalus setelahnya dengan "Re-mark region".
 - UI berbahasa Inggris; bahasa Indonesia baru tersedia untuk teks yang tampil di sistem (nama aplikasi, deskripsi aksesibilitas, notifikasi).
-- Token disimpan di preferensi privat aplikasi tanpa enkripsi (belum memakai Android Keystore).
+- Token pairing dienkripsi saat disimpan dengan kunci AES-GCM dari Android Keystore. Ini hanya melindungi salinan yang tersimpan di ponsel ini. Enkripsi ini tidak mengamankan jaringan (TLS tetap belum ada, lihat di atas), dan tidak melindungi dari apa pun yang bisa menjalankan kode sebagai aplikasi ini di ponsel yang tidak terkunci. Jika kunci Keystore hilang atau tidak valid lagi, dasbor menampilkan *Pairing token: needs re-entry* dan Anda perlu mengetik ulang token. Token teks biasa dari versi lama dienkripsi saat pertama kali dibaca. Jika Keystore tidak bisa dipakai, token dianggap belum diisi; token tidak pernah disimpan sebagai teks biasa. Belum diverifikasi di perangkat nyata.
 
 ## Lisensi
 

@@ -2,10 +2,13 @@ package io.github.atuynee.musebridge.bridge
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.atuynee.musebridge.engine.TokenMigration
+import io.github.atuynee.musebridge.engine.TokenState
 
 /**
  * Locally stored settings (app-private SharedPreferences, excluded from backup and device
  * transfer). Nothing here has a real default: host/token are empty until the user types them.
+ * The pairing token is the only secret and is stored encrypted with an Android Keystore key.
  */
 class BridgeSettings(ctx: Context) {
     private val p: SharedPreferences = ctx.applicationContext.getSharedPreferences("muse_bridge", Context.MODE_PRIVATE)
@@ -18,9 +21,60 @@ class BridgeSettings(ctx: Context) {
         get() = p.getInt("port", DEFAULT_PORT)
         set(v) = p.edit().putInt("port", v).apply()
 
-    var token: String
-        get() = p.getString("token", "") ?: ""
-        set(v) = p.edit().putString("token", v).apply()
+    /**
+     * Pairing token, decrypted. Stored only as an Android Keystore AES-GCM envelope under
+     * "token_enc"; a plain "token" left by older versions is migrated on first read. Empty when
+     * unset or unreadable — see [tokenState]. Write with [saveToken].
+     */
+    val token: String get() = readToken().token
+
+    fun tokenState(): TokenState = readToken().state
+
+    /**
+     * Encrypts and stores [v] (empty clears it). Returns false, leaving storage untouched, when
+     * Keystore cannot encrypt — the token is never written in plain text.
+     */
+    fun saveToken(v: String): Boolean = synchronized(LOCK) {
+        if (v.isEmpty()) {
+            p.edit().remove(K_TOKEN_ENC).remove(K_TOKEN_LEGACY).commit()
+            cache = null
+            return true
+        }
+        val env = TokenMigration.sealForSave(v, TokenKey.getOrCreate())
+        if (env == null) {
+            note(TokenState.KEYSTORE_UNAVAILABLE, "pairing token NOT saved: Android Keystore unavailable (never stored in plain text)")
+            return false
+        }
+        if (!p.edit().putString(K_TOKEN_ENC, env).remove(K_TOKEN_LEGACY).commit()) return false
+        cache = env to v
+        true
+    }
+
+    private fun readToken(): TokenMigration.Resolution = synchronized(LOCK) {
+        val sealed = p.getString(K_TOKEN_ENC, null)
+        val legacy = p.getString(K_TOKEN_LEGACY, null)
+        cache?.let { (env, tok) ->
+            if (legacy.isNullOrEmpty() && env == sealed) return TokenMigration.Resolution(tok, TokenState.OK)
+        }
+        val needsKey = !sealed.isNullOrEmpty() || !legacy.isNullOrEmpty()
+        val r = TokenMigration.resolve(sealed, legacy, if (needsKey) TokenKey.getOrCreate() else null)
+        if (r.write != null || r.removeLegacy) {
+            val e = p.edit()
+            r.write?.let { e.putString(K_TOKEN_ENC, it) }
+            // One synchronous commit: the plain copy is removed only together with the verified envelope.
+            if (r.removeLegacy) e.remove(K_TOKEN_LEGACY)
+            e.commit()
+        }
+        val finalEnv = r.write ?: sealed
+        cache = if (r.state == TokenState.OK && finalEnv != null) finalEnv to r.token else null
+        note(r.state, when {
+            r.migrated -> "pairing token migrated to Android Keystore encryption" + (r.reason?.let { " ($it)" } ?: "")
+            r.state == TokenState.NEEDS_REENTRY -> "pairing token needs re-entry: ${r.reason}"
+            r.state == TokenState.KEYSTORE_UNAVAILABLE -> "pairing token unavailable: ${r.reason}"
+            else -> null
+        })
+        r
+    }
 
     /** Free label the user picks so the daemon can tell phones apart (no hardware identifiers). */
     var deviceLabel: String
@@ -72,7 +126,7 @@ class BridgeSettings(ctx: Context) {
         get() = p.getString("adb_notes", "") ?: ""
         set(v) = p.edit().putString("adb_notes", v).apply()
 
-    /** Settings for backups. The pairing token is deliberately NOT included. */
+    /** Settings for backups. The pairing token (plain or encrypted) is deliberately NOT included. */
     fun exportJson(): Map<String, Any?> = linkedMapOf(
         "host" to host, "port" to port, "device_label" to deviceLabel, "paused" to paused,
         "allow_all" to allowAll, "allowlist" to allowlist.sorted(),
@@ -101,7 +155,22 @@ class BridgeSettings(ctx: Context) {
         return allowAll || pkg in allowlist
     }
 
+    /** Logs a token status change once (not on every dashboard refresh). */
+    private fun note(state: TokenState, msg: String?) {
+        val key = "$state|$msg"
+        if (key == lastNote) return
+        lastNote = key
+        if (msg != null) BridgeHub.log(msg)
+    }
+
     companion object {
+        private const val K_TOKEN_ENC = "token_enc"
+        private const val K_TOKEN_LEGACY = "token" // plain text, pre-Keystore versions; migrated away
+        private val LOCK = Any()
+        /** Last verified envelope → decrypted token, so dashboard refreshes don't hit Keystore each time. */
+        @Volatile private var cache: Pair<String, String>? = null
+        @Volatile private var lastNote: String? = null
+
         const val DEFAULT_PORT = 8765
         val ADB_STATES = listOf("Not set up", "Paired", "Connected", "Daemon running")
     }

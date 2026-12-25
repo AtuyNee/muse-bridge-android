@@ -158,7 +158,7 @@ The app does not request SMS, contacts, location, camera or microphone.
 - **Kill switch:** the emergency stop (dashboard or notification) stops everything and turns the accessibility service off. You re-enable it by hand.
 - **Password fields are never read:** for `isPassword` nodes only a `p:1` flag is emitted, and `set_text` never targets them. Daemon screenshots are refused while any password field is in the layout tree.
 - **Daemon screenshots are opt-in:** off by default, switched on only by you on the dashboard, switched off again by the emergency stop, and never restored from a backup.
-- **Token auth:** HMAC-SHA256 challenge–response, so the token never crosses the wire. It is stored in app-private storage that is excluded from Android backup and device transfer. The in-app backup leaves it out unless you opt in with a passphrase.
+- **Token auth:** HMAC-SHA256 challenge–response, so the token never crosses the wire. It is stored in app-private storage, encrypted with an Android Keystore key and excluded from Android backup and device transfer. The in-app backup leaves it out unless you opt in with a passphrase.
 - **Expiring plans:** delayed actions are refused instead of being executed late.
 - **Local-first:** storyboards and teach recordings stay on the phone unless you send, share or export something.
 - **Packages are data, never code:** package JSON and images are read; code-like files are listed and ignored. Every install and every agent-requested run needs your approval.
@@ -183,7 +183,7 @@ The app does not request SMS, contacts, location, camera or microphone.
 - Replay uses recorded frames without recorded texts, so risky steps' text requirement is only checked live.
 - Teach mode uses a fixed square region around the touch. Refine it afterwards with "Re-mark region".
 - The UI is English, with Indonesian only for system-visible strings (app name, accessibility description, notification).
-- The token is stored in plain app-private preferences (no Android Keystore encryption yet).
+- The pairing token is encrypted at rest with an Android Keystore AES-GCM key. That protects the stored copy on this phone only. It does not secure the network (there is still no TLS, see above), and it does not protect against anything that can run code as the app on an unlocked phone. If the Keystore key is lost or invalidated, the dashboard shows *Pairing token: needs re-entry* and you type the token again. Plain-text tokens from older versions are encrypted on first read. If Keystore is unusable, the token is treated as unset; it is never stored in plain text. Not verified on a real device yet.
 
 ## License
 

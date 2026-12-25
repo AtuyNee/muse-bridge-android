@@ -20,6 +20,7 @@ import io.github.atuynee.musebridge.bridge.BridgeHub
 import io.github.atuynee.musebridge.bridge.BridgeSettings
 import io.github.atuynee.musebridge.bridge.Safety
 import io.github.atuynee.musebridge.chat.ChatActivity
+import io.github.atuynee.musebridge.engine.TokenState
 import io.github.atuynee.musebridge.sandbox.PreviewSandboxActivity
 import io.github.atuynee.musebridge.storyboard.StoryboardListActivity
 import io.github.atuynee.musebridge.teach.TeachActivity
@@ -52,23 +53,25 @@ class MainActivity : Activity() {
         val token = Flat.field(this, "token (shared secret, e.g. change-me)", settings.token, password = true)
         val label = Flat.field(this, "device label shown to the daemon", settings.deviceLabel)
         listOf(host, port, token, label).forEach { daemon.addView(it) }
-        daemon.addView(Flat.button(this, "Save settings") {
+        /** Saves the fields; false when the token could not be encrypted (it is then not stored at all). */
+        fun applyFields(): Boolean {
             settings.host = host.text.toString()
             settings.port = port.text.toString().toIntOrNull()?.takeIf { it in 1..65535 } ?: BridgeSettings.DEFAULT_PORT
-            settings.token = token.text.toString()
             settings.deviceLabel = label.text.toString()
-            Flat.toast(this, "Saved on this phone.")
+            val t = token.text.toString()
+            // Only re-save a changed token, so an unreadable/unmigrated stored copy is not wiped by an empty field.
+            return t == settings.token || settings.saveToken(t)
+        }
+        daemon.addView(Flat.button(this, "Save settings") {
+            Flat.toast(this, if (applyFields()) "Saved on this phone." else TOKEN_NOT_SAVED)
             refreshDynamic()
         })
         bridgeStatus = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         daemon.addView(bridgeStatus)
         daemon.addView(Flat.row(this,
             Flat.button(this, "Start bridge", Flat.Kind.PRIMARY) {
-                settings.host = host.text.toString()
-                settings.port = port.text.toString().toIntOrNull()?.takeIf { it in 1..65535 } ?: BridgeSettings.DEFAULT_PORT
-                settings.token = token.text.toString()
-                settings.deviceLabel = label.text.toString()
-                Safety.startBridge(this)?.let { Flat.toast(this, it) }
+                if (!applyFields()) Flat.toast(this, TOKEN_NOT_SAVED)
+                else Safety.startBridge(this)?.let { Flat.toast(this, it) }
                 refreshDynamic()
             },
             Flat.button(this, "Stop bridge") { Safety.stopBridge(this); refreshDynamic() }
@@ -189,6 +192,15 @@ class MainActivity : Activity() {
             "Daemon: ${BridgeHub.conn.label}"))
 
         bridgeStatus.removeAllViews()
+        val ts = settings.tokenState()
+        bridgeStatus.addView(Flat.status(this, ts.ok, "Pairing token: ${ts.label}"))
+        when (ts) {
+            TokenState.NEEDS_REENTRY -> bridgeStatus.addView(Flat.caption(this,
+                "The Keystore key changed or the stored data is damaged. Enter the token again and tap Save settings."))
+            TokenState.KEYSTORE_UNAVAILABLE -> bridgeStatus.addView(Flat.caption(this,
+                "This phone's Android Keystore could not be used. The token is never stored in plain text; enter it again and tap Save settings to retry."))
+            else -> {}
+        }
         bridgeStatus.addView(Flat.status(this, settings.isConfigured, if (settings.isConfigured) "Settings complete" else "Enter host, port and token"))
         bridgeStatus.addView(Flat.caption(this, "State: ${BridgeHub.conn.label} ${BridgeHub.connDetail}"))
 
@@ -217,5 +229,9 @@ class MainActivity : Activity() {
         safety.addView(Flat.caption(this, "Emergency stop: pauses automation, cancels pending actions, removes overlays, stops the bridge and turns the accessibility service off."))
 
         logView.text = BridgeHub.recentLog(15).joinToString("\n").ifEmpty { "(empty)" }
+    }
+
+    private companion object {
+        const val TOKEN_NOT_SAVED = "Token NOT saved: Android Keystore could not encrypt it, and it is never stored in plain text. Other settings were saved."
     }
 }

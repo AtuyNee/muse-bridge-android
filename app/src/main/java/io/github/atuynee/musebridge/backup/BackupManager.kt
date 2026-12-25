@@ -10,6 +10,7 @@ import io.github.atuynee.musebridge.engine.PackageArchive
 import io.github.atuynee.musebridge.engine.PackageManifest
 import io.github.atuynee.musebridge.engine.PackageVerifier
 import io.github.atuynee.musebridge.engine.SecretBox
+import io.github.atuynee.musebridge.engine.TokenState
 import io.github.atuynee.musebridge.engine.asObj
 import io.github.atuynee.musebridge.pkg.InstalledPackage
 import io.github.atuynee.musebridge.pkg.PackageRegistry
@@ -36,9 +37,14 @@ object BackupManager {
         val files = LinkedHashMap<String, ByteArray>()
         files["settings.json"] = Json.stringify(settings.exportJson()).toByteArray()
         if (includeToken) {
-            require(settings.token.isNotEmpty()) { "no token is set" }
             require(!passphrase.isNullOrEmpty()) { "a passphrase is required to include the token" }
-            files["token.enc.json"] = Json.stringify(SecretBox.encrypt(passphrase, settings.token)).toByteArray()
+            // Decrypted from Keystore only here, and immediately re-sealed with the passphrase.
+            val token = settings.token
+            require(token.isNotEmpty()) {
+                if (settings.tokenState() == TokenState.NOT_SET) "no token is set"
+                else "the stored token can't be read (${settings.tokenState().label}); re-enter it on the dashboard first"
+            }
+            files["token.enc.json"] = Json.stringify(SecretBox.encrypt(passphrase, token)).toByteArray()
         }
         var boards = 0
         store.rootDir.listFiles()?.filter { it.isDirectory }?.forEach { d ->
@@ -119,13 +125,19 @@ object BackupManager {
         }
         val (added, kept) = synchronized(StoryboardStore.LOCK) { swapStoryboards(ctx, p, replace) }
         BridgeSettings(ctx).importJson(p.settings, merge = !replace)
-        if (token != null) BridgeSettings(ctx).token = token
+        // Re-sealed with the Keystore key; if that is impossible the token is skipped, never stored plain.
+        val tokenSaved = token != null && BridgeSettings(ctx).saveToken(token)
         val reg = PackageRegistry(ctx)
         if (replace) reg.save(p.packages) else reg.save((reg.list().associateBy { it.id } + p.packages.associateBy { it.id }).values.toList())
         val summary = "${if (replace) "Replaced" else "Merged"}: $added storyboard(s) restored" +
             (if (kept > 0) ", $kept kept (local copy newer)" else "") +
             ", settings ${if (replace) "replaced (pause never turned off)" else "merged"}" +
-            (if (token != null) ", token restored" else if (p.hasToken) ", token skipped" else "")
+            (when {
+                tokenSaved -> ", token restored (encrypted with Android Keystore)"
+                token != null -> ", token NOT restored (Android Keystore unavailable; re-enter it on the dashboard)"
+                p.hasToken -> ", token skipped"
+                else -> ""
+            })
         BridgeHub.log("backup restore: $summary")
         return summary
     }
