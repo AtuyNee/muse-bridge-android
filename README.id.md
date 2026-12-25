@@ -7,7 +7,7 @@ berjalan di mesin lain dengan ponsel Anda. Sesi kendali ponsel jadi lebih cepat 
 karena ponsel mengirim data terstruktur yang ringkas, bukan tangkapan layar, dan Anda bisa
 menyetujui aksi dengan satu ketukan.
 
-> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.1).** CI membangun APK debug dan menjalankan tes unit
+> **Status: MVP + checkpoint desain ulang 0.2.0 (patch 0.2.3).** CI membangun APK debug dan menjalankan tes unit
 > engine dan daemon. Belum ada yang **diverifikasi di perangkat nyata**. Masih ada bagian yang
 > kasar. Lihat "Belum ada" di bawah.
 
@@ -271,7 +271,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 ## Belum ada
 
 - Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat. Daftar uji perangkat pertama (berbahasa Inggris) ada di [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
-- **Checkpoint desain ulang 0.2.0 belum diverifikasi di perangkat.** Seret, tempel ke tepi, dan menghindari keyboard pada pegangan tepi; menutup rel saat mengetuk di luar; aksi notifikasi; tipe event aksesibilitas dinamis untuk rekaman; dan pengambilan keyframe saat merekam baru dinalar dan dites unit di tingkat kebijakan.
+- **Checkpoint desain ulang 0.2.0 belum diverifikasi di perangkat.** Seret, tempel ke tepi, dan menghindari keyboard pada pegangan tepi; menutup rel saat mengetuk di luar; aksi notifikasi; dan pengambilan keyframe saat merekam baru dinalar dan dites unit di tingkat kebijakan.
   - Posisi pegangan dan ukuran rel mungkin perlu disetel di layar kecil dan mode lanskap.
   - Di beberapa ROM (MIUI/HyperOS), sinyal app di depan bisa terlambat, jadi pegangan bisa sesaat muncul di atas app yang salah.
 - **Batas rekaman**:
@@ -280,6 +280,7 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
   - Opsi ulang memutar ulang ketukan berdasarkan teks (`tunggu sampai terlihat → ketuk teks`) dan berhenti di teks pertama yang tidak ditemukan.
   - Keyframe butuh Android 11+.
   - Rekaman hanya dimulai atas persetujuan lokal: daemon tidak bisa memulainya.
+  - Tipe event aksesibilitas yang dibutuhkan rekaman (ketuk, gulir, teks berubah, konten berubah) didaftarkan statis dan selalu aktif, karena mengubahnya saat rekaman mulai/berhenti membuat MIUI memulai ulang layanan. Di luar rekaman event itu langsung diabaikan, dan isi kolom yang bisa diedit/kata sandi tidak pernah dibaca. Biayanya nyata walau kecil: sistem tetap membangunkan app untuk event itu (IPC dan sedikit baterai) saat app lain mengubah layarnya.
 - **Opsi siap**:
   - Kondisi layarnya berupa paket app ditambah satu teks yang terlihat, bukan pencocokan layar penuh.
   - Tanpa layanan aksesibilitas, `affirm` kembali memakai panel overlay lama yang tidak memeriksa kondisi layar (gerbang allowlist, jeda, dan batas waktu milik rencana itu tetap berlaku).

@@ -92,7 +92,8 @@ object Safety {
             screenshots = ScreenGrabber.supported && MuseAccessibilityService.instance != null,
             daemonScreenshots = s.daemonScreenshots,
             a11yGeneration = MuseAccessibilityService.generation,
-            a11yRestarting = MuseAccessibilityService.restarting()
+            // Same rule as the home screen: only "restarting" while still enabled in settings.
+            a11yRestarting = MuseAccessibilityService.restarting() && MuseAccessibilityService.isEnabledInSettings(ctx)
         )
     }
 

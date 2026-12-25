@@ -21,6 +21,14 @@ class HomeModelTest {
         // Enabled and only just disconnected (system rebinding): attention, not blocked.
         assertEquals(HomeBlocker.NONE, HomeLogic.blocker(h(a11y = false, listed = true, restarting = true)))
         assertEquals(Readiness.ATTENTION, HomeLogic.readiness(h(a11y = false, listed = true, restarting = true)))
+        // Turned off in settings (by the user or the emergency stop) just now: off, not "restarting".
+        assertEquals(HomeBlocker.A11Y_OFF, HomeLogic.blocker(h(a11y = false, listed = false, restarting = true)))
+        assertEquals(Readiness.BLOCKED, HomeLogic.readiness(h(a11y = false, listed = false, restarting = true)))
+        assertFalse(HomeLogic.restarting(h(a11y = false, listed = false, restarting = true)))
+        assertTrue(HomeLogic.restarting(h(a11y = false, listed = true, restarting = true)))
+        assertFalse(HomeLogic.restarting(h(a11y = true, listed = true, restarting = true)))
+        // Restarting does not hide the blockers behind it.
+        assertEquals(HomeBlocker.KILL_SWITCH, HomeLogic.blocker(h(a11y = false, listed = true, restarting = true, kill = true)))
     }
 
     @Test fun blockerOwnsThePrimaryAction() {
@@ -55,7 +63,8 @@ class HomeModelTest {
             HandleGlyph.entries.map { "handle.glyph_${it.name.lowercase()}" } +
             OptionCheck.entries.filter { it != OptionCheck.OK }.map { "opt.check_${it.wire}" } +
             listOf("executed", "failed", "blocked", "paused", "expired", "cancelled", "other", "chosen").map { "opt.result_$it" } +
-            ResultKind.entries.map { ResultPolicy.wordKey(it) }
+            ResultKind.entries.map { ResultPolicy.wordKey(it) } +
+            listOf("result.shadow_would_act", "result.shadow_no_act")
         for (lang in Lang.entries) {
             assertEquals("$lang", emptyList<String>(), keys.filterNot { I18n.has(lang, it) })
         }

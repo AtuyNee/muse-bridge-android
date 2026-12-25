@@ -88,6 +88,21 @@ data class Step(
     }
 
     /**
+     * True for actions whose target depends on where things are on the current screen
+     * (coordinates or a focused field): tap, hold, swipe, input text. Back/Home/Recents/
+     * Notifications and Start app do the same thing on any screen.
+     */
+    val screenDependent: Boolean get() = instruction in SCREEN_DEPENDENT
+
+    /**
+     * Auto-run gate for a step *without* a keyframe template: a screen-dependent action needs a
+     * strong observable precondition (text / colour / keyframe), otherwise it would tap blind
+     * on an unrecognized screen. Observe-only, ask-user and screen-independent steps pass.
+     */
+    fun blindActBlocked(): Boolean =
+        plannedAction() != null && screenDependent && pre.none { it.isStrongEvidence() }
+
+    /**
      * `recorded_texts` and `alt_templates` are written only when present, so older steps
      * serialize exactly as before (and older app versions simply ignore the extra templates).
      */
@@ -115,6 +130,13 @@ data class Step(
     }
 
     companion object {
+        /** See [screenDependent] (checked against the instruction enum, exhaustively in tests). */
+        val SCREEN_DEPENDENT = setOf(Instruction.TAP_CENTER, Instruction.HOLD, Instruction.SWIPE, Instruction.INPUT_TEXT)
+
+        /** Preconditions that actually identify the screen (not just time, stability or package). */
+        private fun WaitCondition.isStrongEvidence(): Boolean =
+            this is WaitCondition.TextVisible || this is WaitCondition.ColorMatch || this is WaitCondition.KeyframeVisible
+
         fun fromJson(o: JObj): Step = Step(
             id = o.str("id").also { require(it.isNotEmpty()) { "step needs id" } },
             name = o.str("name", "step"),

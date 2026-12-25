@@ -16,6 +16,8 @@ import io.github.atuynee.musebridge.engine.ConditionTracker
 import io.github.atuynee.musebridge.engine.Decision
 import io.github.atuynee.musebridge.engine.Instruction
 import io.github.atuynee.musebridge.engine.MatchResult
+import io.github.atuynee.musebridge.engine.Once
+import io.github.atuynee.musebridge.engine.ResultPolicy
 import io.github.atuynee.musebridge.engine.ShadowPlan
 import io.github.atuynee.musebridge.engine.SimilarityEngine
 import io.github.atuynee.musebridge.engine.Step
@@ -103,47 +105,89 @@ object ShadowMode {
     /**
      * From the edge handle, directly over the target app already in front: CHECK panel appears
      * here (no detour through the sandbox activity, which MIUI may keep in the background).
-     * [onResult] gets the summary and whether a step would act; it also fires on failure, so
-     * the caller can always record a visible result.
+     *
+     * Contract: [onResult] fires once per finished Check with the summary and a shadow status
+     * ([ResultPolicy.SHADOW_WOULD_ACT] / [ResultPolicy.SHADOW_NO_ACT] / [ResultPolicy.SHADOW_ERROR]);
+     * nothing is ever tapped. [onClosed] fires exactly once, last, when the panel goes away for
+     * any reason (Cancel, accessibility reconnect, stale tap, panel refused, nothing to check).
+     * Closing never reports a result by itself.
      */
-    fun startOver(svc: MuseAccessibilityService, graphId: String, onResult: (String, Boolean) -> Unit) {
+    fun startOver(
+        svc: MuseAccessibilityService, graphId: String,
+        onResult: (summary: String, status: String) -> Unit, onClosed: () -> Unit
+    ) {
+        active?.close("replaced by a new shadow panel")
         val store = StoryboardStore(svc)
         val g = store.load(graphId)?.graph
-        if (g == null) { onResult(tr("shadow.no_steps"), false); return }
-        if (!ScreenGrabber.supported) { onResult(tr("shadow.needs_shots", tr("shot.fallback")), false); return }
-        val templates = SandboxLogic.loadTemplates(store, g)
-        val entries = ShadowPlan.entries(g, templates.keys)
-        if (entries.isEmpty()) { onResult(tr("shadow.no_steps"), false); return }
+        val templates = g?.let { SandboxLogic.loadTemplates(store, it) }.orEmpty()
+        val entries = g?.let { ShadowPlan.entries(it, templates.keys) }.orEmpty()
+        val early = when {
+            g == null || entries.isEmpty() -> tr("shadow.no_steps")
+            !ScreenGrabber.supported -> tr("shadow.needs_shots", tr("shot.fallback"))
+            else -> null
+        }
+        if (early != null) {
+            onResult(early, ResultPolicy.SHADOW_ERROR)
+            onClosed()
+            return
+        }
         val panel = FloatingPanel(svc)
+        val run = Active(svc, panel, onClosed)
         panel.setTitle(tr("shadow.title"))
         panel.setMessage(tr("shadow.msg"))
         val cancel = tr("common.cancel")
         val observer = LiveObserver(svc)
         panel.setButtons(
             tr("shadow.btn") to {
-                if (MuseAccessibilityService.instance !== svc) {
-                    panel.hide(); onResult(tr("shadow.error", "accessibility reconnected"), false)
-                } else panel.hiddenWhile { done -> check(svc, panel, entries, templates, observer, done, onResult) }
+                // A tap through a stale binding never checks: the panel just closes.
+                if (MuseAccessibilityService.instance !== svc) run.close("accessibility reconnected")
+                else if (!run.closed) panel.hiddenWhile { done ->
+                    check(svc, panel, entries, templates, observer, done) { summary, status ->
+                        if (!run.closed) onResult(summary, status)
+                    }
+                }
             },
-            cancel to { panel.hide() },
+            cancel to { run.close("cancelled") },
             quiet = setOf(cancel)
         )
+        active = run
         if (!panel.show()) {
             BridgeHub.log("shadow panel could not be shown (window manager refused the overlay)")
-            onResult(tr("capture.panel_failed"), false)
+            onResult(tr("capture.panel_failed"), ResultPolicy.SHADOW_ERROR)
+            run.close("panel refused")
+        }
+    }
+
+    /** Accessibility binding [svc] went away: its shadow panel is gone too (no result). */
+    fun onServiceGone(svc: MuseAccessibilityService) {
+        active?.takeIf { it.svc === svc }?.close("accessibility service gone")
+    }
+
+    @Volatile private var active: Active? = null
+
+    private class Active(val svc: MuseAccessibilityService, val panel: FloatingPanel, val onClosed: () -> Unit) {
+        private val once = Once()
+        val closed: Boolean get() = once.done
+
+        fun close(reason: String) {
+            if (!once.fire()) return
+            if (active === this) active = null
+            runCatching { panel.hide() }
+            BridgeHub.log("shadow panel closed ($reason)")
+            onClosed()
         }
     }
 
     private fun check(
         svc: MuseAccessibilityService, panel: FloatingPanel,
         entries: List<ShadowPlan.Entry>, templates: Map<String, Template>,
-        observer: LiveObserver, done: () -> Unit, onResult: (String, Boolean) -> Unit
+        observer: LiveObserver, done: () -> Unit, onResult: (summary: String, status: String) -> Unit
     ) {
         observer.observe(true, templates) { obs, snap ->
             done()
             if (snap.error != null) {
                 panel.setMessage(tr("shadow.error", snap.error))
-                onResult(tr("shadow.error", snap.error), false)
+                onResult(tr("shadow.error", snap.error), ResultPolicy.SHADOW_ERROR)
                 return@observe
             }
             val lines = mutableListOf<String>()
@@ -194,7 +238,7 @@ object ShadowMode {
                 else tr("shadow.would_not", b.reason, b.entry.step.name, planned)
             }
             panel.setMessage(summary + "\n" + lines.take(6).joinToString("\n"))
-            onResult(summary, b?.acting == true)
+            onResult(summary, ResultPolicy.shadowStatus(b?.acting == true))
             BridgeHub.log("shadow: $summary")
         }
     }

@@ -146,13 +146,10 @@ class AutoRunner(
         if (s.plannedAction() != null && templates.containsKey(s.id)) {
             return m != null && SandboxLogic.decide(s, m)?.verdict == Verdict.ACT
         }
-        // An acting step with no keyframe template needs a strong observable precondition
-        // (expected text / colour / keyframe condition). Weak or empty preconditions must
-        // never tap blind on an unrecognized screen; the wait bound escalates instead.
-        if (s.plannedAction() != null && s.pre.none {
-                it is WaitCondition.TextVisible || it is WaitCondition.ColorMatch || it is WaitCondition.KeyframeVisible
-            }) return false
-        return true
+        // A screen-dependent action (tap/hold/swipe/input text) with no keyframe template needs
+        // a strong observable precondition; it must never act blind on an unrecognized screen
+        // (the wait bound escalates instead). Back/Home/Start app etc. are not blocked.
+        return !s.blindActBlocked()
     }
 
     private fun waitOrFallback() {
@@ -212,7 +209,8 @@ class AutoRunner(
         if (settings.paused) return finishWith("paused", "auto.was_paused")
         if (action !is io.github.atuynee.musebridge.engine.Action.LaunchApp) {
             val pkg = svc.foregroundPackage()
-            if (!settings.isPackageAllowed(pkg, svc.packageName)) return finishWith("blocked", "auto.not_allowed", pkg)
+            // run_result detail and the history only say not_allowed: no non-allowlisted package name.
+            if (!settings.isPackageAllowed(pkg, svc.packageName)) return finishWith("blocked", "auto.not_allowed")
         }
         if (staleService()) return finish("escalated", "accessibility service reconnected; run stopped safely")
         status("${s.name}: ${action.describe()}")

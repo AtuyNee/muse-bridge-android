@@ -48,10 +48,21 @@ enum class Readiness(val key: String) {
 }
 
 object HomeLogic {
+    /**
+     * "Restarting" only while the service is still enabled in Android settings: a recent
+     * disconnect after the user (or the emergency stop) turned it off is simply "off".
+     */
+    fun restarting(i: HomeInputs): Boolean = !i.a11yOn && i.a11yRestarting && i.a11yListed
+
     /** The single setup problem that blocks the primary action, most fundamental first. */
     fun blocker(i: HomeInputs): HomeBlocker = when {
-        !i.a11yOn && i.a11yListed && !i.a11yRestarting -> HomeBlocker.A11Y_STUCK
-        !i.a11yOn && !i.a11yRestarting -> HomeBlocker.A11Y_OFF
+        restarting(i) -> blockerAfterA11y(i)
+        !i.a11yOn && i.a11yListed -> HomeBlocker.A11Y_STUCK
+        !i.a11yOn -> HomeBlocker.A11Y_OFF
+        else -> blockerAfterA11y(i)
+    }
+
+    private fun blockerAfterA11y(i: HomeInputs): HomeBlocker = when {
         i.killSwitch -> HomeBlocker.KILL_SWITCH
         !i.hasAllowed -> HomeBlocker.NO_APPS
         else -> HomeBlocker.NONE
@@ -71,7 +82,7 @@ object HomeLogic {
 
     fun readiness(i: HomeInputs): Readiness = when {
         blocker(i) != HomeBlocker.NONE -> Readiness.BLOCKED
-        i.a11yRestarting && !i.a11yOn -> Readiness.ATTENTION
+        restarting(i) -> Readiness.ATTENTION
         i.paused || i.waitingOptions > 0 -> Readiness.ATTENTION
         i.rec != RecState.OFF || i.sessionActive -> Readiness.BUSY
         else -> Readiness.READY

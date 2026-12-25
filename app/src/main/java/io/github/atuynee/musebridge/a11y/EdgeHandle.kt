@@ -46,7 +46,6 @@ import io.github.atuynee.musebridge.engine.RailAction
 import io.github.atuynee.musebridge.engine.ReadyOption
 import io.github.atuynee.musebridge.engine.RecState
 import io.github.atuynee.musebridge.engine.ReconnectTracker
-import io.github.atuynee.musebridge.engine.ResultKind
 import io.github.atuynee.musebridge.engine.ResultPolicy
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.record.TimelineRecorder
@@ -431,7 +430,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         badge.visibility = if (v.badge > 0) View.VISIBLE else View.GONE
         if (r != null && v.wide) {
             resultWord.text = tr(ResultPolicy.wordKey(r)).uppercase()
-            resultWord.setTextColor(kindColor(r.kind))
+            resultWord.setTextColor(resultColor(r))
             resultLabel.text = ResultPolicy.shortLabel(r.label)
             resultBox.visibility = View.VISIBLE
         } else resultBox.visibility = View.GONE
@@ -458,12 +457,14 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
         HandleGlyph.RESULT_EXECUTED -> "✓" to Flat.OK
         HandleGlyph.RESULT_ANSWERED -> "↩" to Flat.BONE
         HandleGlyph.RESULT_FAILED -> "✕" to Flat.RED
+        // Shadow verdict: an open eye-ring in bone, never the success check or the answer arrow.
+        HandleGlyph.RESULT_SHADOW -> "◎" to Flat.BONE
     }
 
-    private fun kindColor(k: ResultKind): Int = glyphOf(ResultPolicy.glyph(k)).second
+    private fun resultColor(r: ChoiceResult): Int = glyphOf(ResultPolicy.glyph(r)).second
 
     private fun stripeColor(): Int = when {
-        view.result != null -> kindColor(view.result!!.kind)
+        view.result != null -> resultColor(view.result!!)
         view.pulse || view.glyph == HandleGlyph.RECORDING -> Flat.ORANGE
         else -> Flat.LINE2
     }
@@ -737,7 +738,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             setPadding(Flat.dp(ctx, 10), Flat.dp(ctx, 8), Flat.dp(ctx, 10), Flat.dp(ctx, 8))
             layoutParams = Flat.blockParams(ctx, 4)
         }
-        card.addView(Flat.micro(ctx, glyphOf(ResultPolicy.glyph(r.kind)).first + " " + tr("result.head") + " · " + tr(ResultPolicy.wordKey(r)), kindColor(r.kind)))
+        card.addView(Flat.micro(ctx, glyphOf(ResultPolicy.glyph(r)).first + " " + tr("result.head") + " · " + tr(ResultPolicy.wordKey(r)), resultColor(r)))
         card.addView(TextView(ctx).apply {
             text = r.detail.ifEmpty { r.label }
             setTextColor(Flat.BONE)
@@ -750,7 +751,7 @@ class EdgeHandle(val svc: MuseAccessibilityService) {
             card.addView(Flat.micro(ctx, tr("result.earlier"), Flat.MUTE).apply { setPadding(0, Flat.dp(ctx, 4), 0, 0) })
             earlier.forEach { e ->
                 card.addView(TextView(ctx).apply {
-                    text = glyphOf(ResultPolicy.glyph(e.kind)).first + "  " + ResultPolicy.shortLabel(e.label) + " · " + tr(ResultPolicy.wordKey(e))
+                    text = glyphOf(ResultPolicy.glyph(e)).first + "  " + ResultPolicy.shortLabel(e.label) + " · " + tr(ResultPolicy.wordKey(e))
                     setTextColor(Flat.MUTE)
                     textSize = 12f
                     maxLines = 1

@@ -235,7 +235,7 @@ class ResultPolicyTest {
     }
 
     @Test fun resultHistoryRoundTripsThroughJson() {
-        val r = ResultPolicy.started("res_1", "Shadow", "executed", "Would run: Next", 1_000)
+        val r = ResultPolicy.started("res_1", "Shadow", ResultPolicy.SHADOW_WOULD_ACT, "Would run: Next", 1_000)
         val back = ChoiceResult.fromMap(Json.parseObject(Json.stringify(r.toMap())))
         assertEquals(r, back)
         assertNull(ChoiceResult.fromMap(Json.parseObject("{}")))
@@ -245,7 +245,75 @@ class ResultPolicyTest {
         val keys = ResultKind.entries.map { ResultPolicy.wordKey(it) } +
             ResultKind.entries.map { "handle.glyph_${ResultPolicy.glyph(it).name.lowercase()}" } +
             listOf("opt.result_chosen", "handle.cd_result", "result.head", "result.earlier", "result.dismiss",
-                "result.timeout", "opt.result_timeout", "rail.finish_confirm")
+                "result.timeout", "opt.result_timeout", "rail.finish_confirm",
+                "result.shadow_would_act", "result.shadow_no_act", "handle.glyph_result_shadow")
         for (lang in Lang.entries) assertEquals("$lang", emptyList<String>(), keys.filterNot { I18n.has(lang, it) })
+    }
+
+    @Test fun shadowIsNeverExecutedOrChosen() {
+        // A shadow check taps nothing: neither verdict may read as success or as an answer.
+        for (acting in listOf(true, false)) {
+            val st = ResultPolicy.shadowStatus(acting)
+            assertNotEquals("executed", st)
+            assertNotEquals("chosen", st)
+            val r = res(st)
+            assertEquals(ResultKind.ANSWERED, r.kind) // neutral kind: nothing ran on the phone
+            assertEquals(HandleGlyph.RESULT_SHADOW, ResultPolicy.glyph(r))
+            assertEquals(HandleGlyph.RESULT_SHADOW, HandlePolicy.view(inputs(result = r)).glyph)
+            assertNotEquals("result.executed", ResultPolicy.wordKey(r))
+            assertNotEquals("result.answered", ResultPolicy.wordKey(r))
+            assertEquals(ResultPolicy.SHOW_MS, r.shownUntil - r.startedAt)
+        }
+        assertEquals(ResultPolicy.SHADOW_WOULD_ACT, ResultPolicy.shadowStatus(true))
+        assertEquals(ResultPolicy.SHADOW_NO_ACT, ResultPolicy.shadowStatus(false))
+        assertEquals("result.shadow_would_act", ResultPolicy.wordKey(res(ResultPolicy.SHADOW_WOULD_ACT)))
+        assertEquals("result.shadow_no_act", ResultPolicy.wordKey(res(ResultPolicy.SHADOW_NO_ACT)))
+        // A shadow check that could not run is an honest failure.
+        val err = res(ResultPolicy.SHADOW_ERROR)
+        assertEquals(ResultKind.FAILED, err.kind)
+        assertEquals(HandleGlyph.RESULT_FAILED, ResultPolicy.glyph(err))
+        // Option results keep their kind-based glyphs.
+        assertEquals(HandleGlyph.RESULT_ANSWERED, ResultPolicy.glyph(res("chosen")))
+        assertEquals(HandleGlyph.RESULT_EXECUTED, ResultPolicy.glyph(res("executed")))
+    }
+
+    @Test fun attachMergesMemoryWithPersistedHistory() {
+        val persisted = listOf(
+            ResultPolicy.started("a", "A", "executed", "", 1_000),
+            ResultPolicy.started("b", "B", "running", "", 2_000),
+            ResultPolicy.started("c", "C", "failed", "", 3_000)
+        )
+        // Recorded in memory before the first attach: a new one, and a newer copy of "c".
+        val newer = ResultPolicy.started("d", "D", "timeout", "", 9_000)
+        val cNewer = ResultPolicy.completed(ResultPolicy.started("c", "C", "running", "", 3_000), "executed", "", 8_000)
+        val merged = ResultPolicy.merge(listOf(newer, cNewer), persisted)
+        assertEquals(listOf("d", "c", "b", "a"), merged.map { it.optionId })
+        // Memory wins for the same option + tap (never overwritten by the disk copy).
+        assertEquals(ResultKind.EXECUTED, merged.first { it.optionId == "c" }.kind)
+        // A persisted RUNNING never reported back: interrupted, dismissed, never revives the handle.
+        val b = merged.first { it.optionId == "b" }
+        assertEquals(ResultKind.FAILED, b.kind)
+        assertEquals("interrupted", b.status)
+        assertTrue(b.dismissed)
+        // Capped, newest first, stable for equal timestamps.
+        val many = (1..8).map { ResultPolicy.started("m$it", "M", "executed", "", it * 100L) }
+        val capped = ResultPolicy.merge(many.take(4), many.drop(4))
+        assertEquals(ResultPolicy.HISTORY, capped.size)
+        assertEquals("m8", capped.first().optionId)
+        assertEquals(listOf("x1", "x2"), ResultPolicy.merge(
+            listOf(ResultPolicy.started("x1", "", "executed", "", 5)), listOf(ResultPolicy.started("x2", "", "executed", "", 5))
+        ).map { it.optionId })
+        // Nothing in memory: same as loading from disk; nothing anywhere: empty.
+        assertEquals(3, ResultPolicy.merge(emptyList(), persisted).size)
+        assertTrue(ResultPolicy.merge(emptyList(), emptyList()).isEmpty())
+    }
+
+    @Test fun onceFiresExactlyOnce() {
+        val o = Once()
+        assertFalse(o.done)
+        assertTrue(o.fire())   // e.g. Check → Cancel
+        assertFalse(o.fire())  // then a reconnect: no second callback
+        assertFalse(o.fire())
+        assertTrue(o.done)
     }
 }

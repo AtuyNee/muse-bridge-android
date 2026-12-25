@@ -7,7 +7,7 @@ another machine to your phone. Phone-control sessions get faster and cheaper bec
 phone sends compact structured data instead of screenshots, and you can confirm actions with
 a single tap.
 
-> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.1).** CI builds the debug APK and runs the engine and
+> **Status: MVP + redesign checkpoint 0.2.0 (patch 0.2.3).** CI builds the debug APK and runs the engine and
 > daemon unit tests. Nothing here has been **verified on a real device yet**. Expect rough
 > edges. See "Not yet" below.
 
@@ -271,7 +271,7 @@ The app does not request SMS, contacts, location, camera or microphone.
 ## Not yet
 
 - Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing. The first-device checklist is in [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
-- **Redesign checkpoint 0.2.0 is unverified on devices.** The edge handle's drag, snap and keyboard avoidance, the outside-tap collapse, the notification actions, the dynamic accessibility event types used by recording, and the keyframe capture during recording have only been reasoned about and unit-tested at the policy level.
+- **Redesign checkpoint 0.2.0 is unverified on devices.** The edge handle's drag, snap and keyboard avoidance, the outside-tap collapse, the notification actions, and the keyframe capture during recording have only been reasoned about and unit-tested at the policy level.
   - The handle position and rail sizes may need tuning on small screens and in landscape.
   - On some ROMs (MIUI/HyperOS) the foreground-app signal can lag, so the handle may briefly appear over the wrong app.
 - **Recording limits**:
@@ -280,6 +280,7 @@ The app does not request SMS, contacts, location, camera or microphone.
   - A repeat option replays taps by text (`wait until visible → tap text`) and stops at the first missing text.
   - Keyframes need Android 11+.
   - Recording is local consent only: the daemon cannot start it.
+  - The accessibility event types recording needs (click, scroll, text changed, content changed) are registered statically and stay on at all times, because switching them at record start/stop made MIUI restart the service. Outside a recording these events are ignored immediately, and editable/password field contents are never read. The cost is real but small: the system still wakes the app for those events (IPC and some battery) while other apps change their screens.
 - **Ready options**:
   - The screen condition is an app package plus one visible text, not a full screen match.
   - Without the accessibility service, `affirm` falls back to the older overlay panel, which does not check the screen condition (the plan's own allowlist, pause and expiry gates still apply).

@@ -36,11 +36,19 @@ class MuseAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // The system may deliver a second connect for the same live binding: nothing changed,
+        // so neither the generation nor the overlays move (only a real unbind → rebind counts).
+        if (instance === this && !shutDown) {
+            BridgeHub.log("accessibility service connect repeated for the same binding (generation $generation kept)")
+            return
+        }
         shutDown = false
-        settings = BridgeSettings(this)
+        // Settings, executor and overlay host belong to this instance: create them once and reuse
+        // them after an unbind → rebind (shutdown already cancelled gestures and removed windows).
+        if (!::settings.isInitialized) settings = BridgeSettings(this)
         settings.applyLanguage() // overlays may appear before any screen has loaded the setting
-        executor = GestureExecutor(this)
-        overlays = OverlayHost(this)
+        if (!::executor.isInitialized) executor = GestureExecutor(this)
+        if (!::overlays.isInitialized) overlays = OverlayHost(this)
         instance = this
         generation++
         connectedAt = System.currentTimeMillis()
@@ -51,6 +59,9 @@ class MuseAccessibilityService : AccessibilityService() {
             io.github.atuynee.musebridge.session.SessionController.say(this, io.github.atuynee.musebridge.engine.tr("session.restored"))
         }
         BridgeHub.changed()
+        // Daemon sees accessibility, a11y_generation and a11y_restarting change without polling
+        // (once per real connect; dropped silently when the bridge is not connected).
+        BridgeHub.send(io.github.atuynee.musebridge.bridge.Safety.statusMsg(this))
     }
 
     /**
@@ -100,9 +111,13 @@ class MuseAccessibilityService : AccessibilityService() {
         return true
     }
 
+    /**
+     * The system follows a rebind with its own init → [onServiceConnected]; calling it here as
+     * well connected twice (double generation, overlays rebuilt over the user).
+     */
     override fun onRebind(intent: android.content.Intent?) {
         super.onRebind(intent)
-        onServiceConnected()
+        BridgeHub.log("accessibility service rebind requested")
     }
 
     override fun onDestroy() {
@@ -122,10 +137,14 @@ class MuseAccessibilityService : AccessibilityService() {
         if (io.github.atuynee.musebridge.record.TimelineRecorder.state != io.github.atuynee.musebridge.engine.RecState.OFF) {
             runCatching { io.github.atuynee.musebridge.record.TimelineRecorder.stop(applicationContext, "accessibility off") }
         }
+        // An open shadow panel dies with this binding: close it without inventing a result.
+        io.github.atuynee.musebridge.sandbox.ShadowMode.onServiceGone(this)
         HandleController.onServiceGone(this)
         if (::overlays.isInitialized) overlays.removeAll()
         BridgeHub.log("accessibility service disconnected")
         BridgeHub.changed()
+        // accessibility=false, a11y_restarting=true for the grace period (once per shutdown).
+        BridgeHub.send(io.github.atuynee.musebridge.bridge.Safety.statusMsg(applicationContext))
     }
 
     fun foregroundPackage(): String = rootInActiveWindow?.packageName?.toString() ?: currentPackage

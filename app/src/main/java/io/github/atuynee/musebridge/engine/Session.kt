@@ -146,3 +146,20 @@ object WizardLogic {
         return order.firstOrNull { !done(st, it) } ?: if (!st.token) WizardStep.TOKEN else null
     }
 }
+
+/**
+ * A latch that lets [fire] through exactly once (pure). Used where several paths may end the
+ * same thing — e.g. a shadow panel closed by Cancel, by an accessibility reconnect and by a
+ * stale Check tap — so the owner's "closed" callback never runs twice.
+ */
+class Once {
+    @Volatile var done: Boolean = false
+        private set
+
+    /** True only for the first call; every later call returns false and changes nothing. */
+    @Synchronized fun fire(): Boolean {
+        if (done) return false
+        done = true
+        return true
+    }
+}

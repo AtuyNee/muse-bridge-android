@@ -50,20 +50,25 @@ object OptionCenter {
     private var results: List<ChoiceResult> = emptyList()
     @Volatile private var app: Context? = null
 
-    /** Remembers the app context and loads the persisted result history once. */
+    /**
+     * Remembers the app context and loads the persisted result history once, merged with any
+     * result recorded in memory before this first attach (never overwritten by the disk copy).
+     */
     fun attach(ctx: Context) {
         if (app != null) return
         app = ctx.applicationContext
-        val raw = app!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RESULTS, null) ?: return
-        val loaded = runCatching {
-            (Json.parseObject(raw)["results"] as? List<*>)?.mapNotNull { io.github.atuynee.musebridge.engine.asObj(it)?.let { o -> ChoiceResult.fromMap(o) } }
-        }.getOrNull().orEmpty()
-        // A plan still "running" across a process kill did not report back: keep it in history
-        // as interrupted, but never revive the handle for it.
-        synchronized(this) {
-            results = loaded.map { if (it.kind == io.github.atuynee.musebridge.engine.ResultKind.RUNNING)
-                it.copy(kind = io.github.atuynee.musebridge.engine.ResultKind.FAILED, status = "interrupted", dismissed = true) else it }
+        val raw = app!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RESULTS, null)
+        val loaded = raw?.let {
+            runCatching {
+                (Json.parseObject(it)["results"] as? List<*>)?.mapNotNull { e -> asObj(e)?.let { o -> ChoiceResult.fromMap(o) } }
+            }.getOrNull()
+        }.orEmpty()
+        val hadMemory = synchronized(this) {
+            val mem = results
+            results = ResultPolicy.merge(mem, loaded)
+            mem.isNotEmpty()
         }
+        if (hadMemory) persistResults()
     }
 
     private fun persistResults() {
@@ -201,7 +206,9 @@ object OptionCenter {
         val env = env(ctx)
         val check = OptionLogic.check(o, choice, env)
         if (check != OptionCheck.OK) {
-            notes[id] = tr("opt.check_${check.wire}", env.foreground.substringAfterLast('.'))
+            // Notes may end up in the persisted history and choice_result: a package name is only
+            // shown when that app is allowlisted (not_allowed reads generically).
+            notes[id] = tr("opt.check_${check.wire}", if (env.foregroundAllowed) env.foreground.substringAfterLast('.') else "")
             BridgeHub.log("option $id choice $choice not run: ${check.wire}")
             if (!check.retryable) {
                 // The option is gone after this: keep the outcome visible on the handle.

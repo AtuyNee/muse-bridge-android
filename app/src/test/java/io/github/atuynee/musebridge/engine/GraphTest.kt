@@ -29,6 +29,33 @@ class GraphTest {
     }
 
     @Test
+    fun blindActRuleOnlyForScreenDependentActions() {
+        // Exactly these instructions depend on the current screen's layout.
+        assertEquals(setOf(Instruction.TAP_CENTER, Instruction.HOLD, Instruction.SWIPE, Instruction.INPUT_TEXT),
+            Instruction.entries.filter { step("x", it).screenDependent }.toSet())
+        val gestures = mapOf<Instruction, Action>(
+            Instruction.HOLD to Action.Hold(0.2, 0.3), Instruction.SWIPE to Action.Swipe(0.5, 0.8, 0.5, 0.2),
+            Instruction.INPUT_TEXT to Action.SetText("hi"), Instruction.START_APP to Action.LaunchApp("com.example.app"))
+        fun weak(i: Instruction) = step("x", i).copy(gesture = gestures[i], pre = listOf(WaitCondition.FrameStable()))
+        for (i in Instruction.entries) {
+            val s = weak(i)
+            val expected = s.plannedAction() != null && i in Step.SCREEN_DEPENDENT
+            assertEquals("$i with only a weak precondition", expected, s.blindActBlocked())
+        }
+        // Screen-independent and ask-user steps are never refused for lacking evidence.
+        for (i in listOf(Instruction.START_APP, Instruction.BACK, Instruction.HOME, Instruction.RECENTS,
+            Instruction.NOTIFICATIONS, Instruction.ASK_USER)) {
+            assertFalse("$i", weak(i).copy(pre = emptyList()).blindActBlocked())
+        }
+        // Screen-dependent steps pass with any strong precondition.
+        for (strong in listOf(WaitCondition.TextVisible("OK"), WaitCondition.KeyframeVisible("x"),
+            WaitCondition.ColorMatch(NRect(0.0, 0.0, 1.0, 1.0), listOf(ColorRange(listOf(0, 0, 0), listOf(9, 9, 9))), 0.01))) {
+            for (i in Step.SCREEN_DEPENDENT) assertFalse("$i + $strong", weak(i).copy(pre = listOf(strong)).blindActBlocked())
+        }
+        assertTrue(weak(Instruction.TAP_CENTER).copy(pre = emptyList()).blindActBlocked())
+    }
+
+    @Test
     fun jsonRoundTrip() {
         val g = graph().withTiming("a", 420).copy(steps = graph().steps.map { it.copy(gesture = Action.Hold(0.1, 0.2, 900)) })
         val back = StoryboardGraph.fromJson(Json.parseObject(Json.stringify(g.toJson())))

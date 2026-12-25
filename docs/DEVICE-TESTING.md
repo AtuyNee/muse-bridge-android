@@ -266,32 +266,58 @@ Keep the test app free of personal data. Use a login form with a **dummy** passw
 - [ ] Turn accessibility off while recording: the recording stops with a reason. Emergency stop while recording does the same.
 - [ ] Delete a recording: its events and keyframes disappear from the phone, while daemon copies are untouched.
 
-## 18. Targeted retest (0.2.2)
+## 18. Targeted retest (0.2.3)
 
-Only the items that were not clean in the 0.2.1 device pass. Install with `adb install -r`
-(same persistent debug keystore; data and permissions stay).
+Only the items that were not clean in the 0.2.1/0.2.2 passes. Install with `adb install -r`
+(same persistent debug keystore; data and permissions stay). Result events
+(`choice_result` / `shadow_result` / `run_result`) reach the daemon **only while it is
+connected** — they are not queued; check the daemon shows the phone connected before each
+item, otherwise read the phone's rail history instead.
 
+- [ ] **Accessibility after `install -r`.** Right after installing, check Settings →
+  Accessibility: Muse Bridge is still enabled *and* connected (handle visible over an
+  allowlisted app, daemon `status` has `accessibility: true`). Note the `a11y_generation`
+  value as the baseline. If it is off, re-enable it and note that the reinstall turned it off.
 - [ ] **Unique option ids.** Send two executable `options` questions in a row from separate
   CLI invocations, letting the first time out: the second still appears on the handle
   (previously both were `m2` and the second was deduplicated away). The daemon console
   prints a `choice_result` line for the timeout and for the tap.
-- [ ] **Accessibility churn.** Start and stop a timeline recording three times: the handle
-  does not flicker away and Home does not flap to *Blocked by setup*. If the service does
-  reconnect, Home shows attention (not blocked) for up to ~15 s, and the daemon `status`
-  shows `a11y_generation` increasing instead of the UI claiming it is simply off.
+- [ ] **Recording regression, 1 minute.** Record for about one minute in an allowlisted app,
+  including typing into a dummy text field and a password field (use throwaway values).
+  Afterwards the timeline shows the taps and *field filled* notes but **no typed text and
+  nothing from the password field**; the handle stayed up the whole time.
+- [ ] **Accessibility churn, with evidence.** Start and stop a timeline recording three
+  times. Expected: the handle does not flicker away and Home does not flap to *Blocked by
+  setup*. Evidence to send: the phone log lines (`accessibility service connected
+  (generation N)` / `disconnected`) and the daemon `status` messages, which are now pushed on
+  every connect/disconnect: `a11y_generation` and `a11y_restarting`. If the service does
+  reconnect, Home shows attention (not blocked) for up to ~15 s, and only while the service
+  is still enabled in Android settings; turning it off in settings must read as *off*
+  immediately. Note: the generation counter and the reconnect tracker live in memory and
+  **reset to 0 when the process dies** (force-stop, MIUI kill, reinstall) — a drop back to 1
+  after a kill is expected, not a bug.
 - [ ] **Shadow from the rail.** In the target app, rail → **Shadow**: a CHECK SCREEN panel
-  appears over the target (no sandbox detour). Press CHECK: marker/panel summary shows,
-  and after closing the panel the handle strip + rail history keep the shadow result.
-  The daemon prints `shadow_result`.
+  appears over the target (no sandbox detour). Press CHECK: marker/panel summary shows, and
+  the handle strip reads **Would act** or **Would wait** with the ◎ mark — **never Done/✓
+  or Answered**. The daemon prints `shadow_result` with `status` `shadow_would_act` /
+  `shadow_no_act` and `executed: 0`. Then press **Cancel**: the panel closes, no second
+  result appears, and the session is back to idle (rail offers Shadow/Run again). Repeat
+  with Cancel *without* pressing CHECK: no result at all, session idle.
 - [ ] **Run result stays visible.** Rail → **Run** on the matching screen: progress panel,
   then a result strip and a rail-history entry after it ends; daemon prints `run_result`.
   Repeat on the **wrong** screen: it waits, escalates, taps nothing, and the strip says
-  not done.
-- [ ] **Result history survives.** Force-stop the app (or reboot), reopen: earlier results
-  are still in the rail history; a result that was *Running* when killed reads as
-  interrupted and does not revive the handle.
+  not done. A Back/Home/Start-app step without a template is no longer refused; a tap,
+  hold, swipe or input-text step without template still needs a text/colour/keyframe
+  precondition.
+- [ ] **Not-allowed detail.** Start a run or tap an executable option while a
+  non-allowlisted app is in front: the result and the daemon event say `not_allowed`
+  and do **not** contain that app's package name.
 - [ ] **Polygon by finger.** Mark a keyframe with a real finger: tap-to-add points, drag a
   point, undo, rectangle, clear, save; handle still alive back in the target app.
+- [ ] **Running-kill, last.** Do this item last (it kills the process). Start a run, and
+  while it shows *Running* force-stop the app (or let MIUI kill it); reopen: earlier
+  results are still in the rail history, the run reads as *interrupted* and does not revive
+  the handle. Results recorded right before the reopen are kept alongside the older history.
 
 ## 19. What to report back
 
@@ -299,7 +325,7 @@ For each failure, send one short note with:
 
 - **Where:** the section and checkbox (for example "6, Run mode on the wrong screen").
 - **Phone:** model class (no serial numbers or IMEI), Android version, ROM and version (for example "HyperOS 2.0.x"), screen orientation.
-- **Build:** app version (0.2.2) and the git commit you built from.
+- **Build:** app version (0.2.3) and the git commit you built from.
 - **Expected vs actual:** one line each.
 - **Logs:** the dashboard **Log** panel lines around the failure, the sandbox *Import report* for package issues, and for a crash the output of `adb logcat -d -b crash`.
 - **Screenshots:** only of the test app, with no personal data on screen.

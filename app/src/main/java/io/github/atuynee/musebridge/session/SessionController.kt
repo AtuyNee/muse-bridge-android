@@ -21,6 +21,7 @@ import io.github.atuynee.musebridge.engine.SessionLogic
 import io.github.atuynee.musebridge.engine.SessionPhase
 import io.github.atuynee.musebridge.engine.SessionState
 import io.github.atuynee.musebridge.engine.Step
+import io.github.atuynee.musebridge.engine.ResultPolicy
 import io.github.atuynee.musebridge.engine.tr
 import io.github.atuynee.musebridge.run.AutoRunner
 import io.github.atuynee.musebridge.sandbox.ShadowMode
@@ -271,13 +272,19 @@ object SessionController {
         val svc = gate(ctx, needsShot = true) ?: return
         save(ctx, SessionLogic.phase(s, SessionPhase.SHADOWING))
         HandleController.collapse()
-        ShadowMode.startOver(svc, s.storyboardId) { summary, acting ->
+        ShadowMode.startOver(svc, s.storyboardId, onResult = { summary, status ->
             statusMessage = summary
             save(ctx, SessionLogic.phase(state(ctx), SessionPhase.IDLE, "shadow_done"))
-            OptionCenter.recordResult(ctx, tr("rail.shadow"), if (acting) "executed" else "chosen", summary)
+            // Shadow never taps: its own statuses (never "executed"/"chosen", see ResultPolicy).
+            OptionCenter.recordResult(ctx, tr("rail.shadow"), status, summary)
             BridgeHub.send(io.github.atuynee.musebridge.engine.Msg.Event("shadow_result",
-                mapOf("storyboard" to s.storyboardId, "acting" to acting, "summary" to summary)))
-        }
+                mapOf("storyboard" to s.storyboardId, "acting" to (status == ResultPolicy.SHADOW_WOULD_ACT),
+                    "status" to status, "executed" to 0, "summary" to summary)))
+        }, onClosed = {
+            // Cancel / reconnect without a Check: back to IDLE, no result, last action unchanged.
+            val now = state(ctx)
+            if (now.phase == SessionPhase.SHADOWING) save(ctx, SessionLogic.phase(now, SessionPhase.IDLE, now.lastAction))
+        })
     }
 
     fun run(ctx: Context) {

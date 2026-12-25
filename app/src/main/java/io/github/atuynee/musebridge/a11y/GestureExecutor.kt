@@ -48,7 +48,8 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
             if (requireAllowlist && a !is Action.WaitFor && a !is Action.LaunchApp) {
                 val pkg = svc.foregroundPackage()
                 if (!settings.isPackageAllowed(pkg, svc.packageName)) {
-                    return onDone("blocked", "foreground app '$pkg' is not on the allowlist", i)
+                    // Never name a non-allowlisted app in a result that may reach the daemon.
+                    return onDone("blocked", "not_allowed: foreground app is not on the allowlist", i)
                 }
             }
             perform(a, gen) { ok, detail ->

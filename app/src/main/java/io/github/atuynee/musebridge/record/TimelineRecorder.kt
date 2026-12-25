@@ -35,8 +35,15 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Android adapter of the timeline recorder ([RecorderLogic] holds every rule). Records only
- * while the user explicitly recorded, only allowlisted foreground apps; widens the accessibility
- * event types only while recording and restores them afterwards.
+ * while the user explicitly recorded, only allowlisted foreground apps.
+ *
+ * Event types (click, scroll, text changed, content changed) are declared *statically* in
+ * accessibility_service_config.xml and stay registered at all times: changing serviceInfo at
+ * record start/stop made MIUI unbind/rebind the service. Outside a recording the service drops
+ * them at once ([MuseAccessibilityService.onAccessibilityEvent] does not call [onEvent]); the
+ * contents of editable and password fields are never read, even while recording. The honest
+ * cost: the system still delivers those events to the process (IPC wake-ups, a little battery)
+ * whenever any app changes its screen, recording or not.
  *
  * Bounded by design: scrolls are merged, layout snapshots are debounced (500 ms) and
  * deduplicated, keyframes are rate-limited (1.5 s), deduplicated by dHash and capped (120);

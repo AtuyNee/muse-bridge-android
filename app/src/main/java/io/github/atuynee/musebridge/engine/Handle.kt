@@ -23,7 +23,9 @@ enum class HandleMode { GONE, NORMAL, DIMMED }
 /** Compact state shown on the collapsed tab. RESULT_* = temporary outcome of a ready-option choice. */
 enum class HandleGlyph {
     IDLE, OPTIONS, RECORDING, REC_PAUSED, PAUSED, BLOCKED, UNSTABLE,
-    RESULT_RUNNING, RESULT_EXECUTED, RESULT_ANSWERED, RESULT_FAILED
+    RESULT_RUNNING, RESULT_EXECUTED, RESULT_ANSWERED, RESULT_FAILED,
+    /** Shadow verdict (observe only, nothing tapped). */
+    RESULT_SHADOW
 }
 
 enum class Edge(val wire: String) {
@@ -153,7 +155,7 @@ object HandlePolicy {
         val glyph = when {
             i.unstable -> HandleGlyph.UNSTABLE
             // A fresh result is temporary and outranks the steady states for its few seconds.
-            result != null -> ResultPolicy.glyph(result.kind)
+            result != null -> ResultPolicy.glyph(result)
             i.paused -> HandleGlyph.PAUSED
             i.rec == RecState.RECORDING -> HandleGlyph.RECORDING
             i.rec == RecState.PAUSED -> HandleGlyph.REC_PAUSED
@@ -223,8 +225,9 @@ object HandlePolicy {
 /**
  * Outcome of a ready-option choice, as honest as we know it:
  * [RUNNING] = the plan was started and has not reported back (never shown as a check);
- * [EXECUTED] = the plan ran to the end; [ANSWERED] = answer-only choice, nothing ran on the
- * phone; [FAILED] = rejected before running, or stopped/failed/blocked/paused/expired/cancelled.
+ * [EXECUTED] = the plan ran to the end; [ANSWERED] = answer-only choice, or a shadow check
+ * (observe only): nothing ran on the phone; [FAILED] = rejected before running, or
+ * stopped/failed/blocked/paused/expired/cancelled.
  */
 enum class ResultKind { RUNNING, EXECUTED, ANSWERED, FAILED }
 
@@ -278,11 +281,23 @@ object ResultPolicy {
     const val HISTORY = 5
     const val EARLIER_SHOWN = 3
 
+    /**
+     * Shadow checks only judge the screen; nothing is tapped. They get their own statuses so a
+     * "would act" verdict is never recorded or shown as executed ("Done") or as a chosen answer.
+     */
+    const val SHADOW_WOULD_ACT = "shadow_would_act"
+    const val SHADOW_NO_ACT = "shadow_no_act"
+    /** The shadow check itself could not run (no frame, no steps, panel refused): a failure. */
+    const val SHADOW_ERROR = "shadow_error"
+
+    fun shadowStatus(acting: Boolean): String = if (acting) SHADOW_WOULD_ACT else SHADOW_NO_ACT
+
     /** Status from OptionCenter / GestureExecutor / OptionCheck → kind. Unknown = failure, never success. */
     fun kindFor(status: String): ResultKind = when (status) {
         "running" -> ResultKind.RUNNING
         "executed", "ok" -> ResultKind.EXECUTED
-        "chosen" -> ResultKind.ANSWERED
+        // Neutral: nothing ran on the phone (answer only, or a shadow verdict).
+        "chosen", SHADOW_WOULD_ACT, SHADOW_NO_ACT -> ResultKind.ANSWERED
         else -> ResultKind.FAILED
     }
 
@@ -301,8 +316,20 @@ object ResultPolicy {
     /** Status of a ready option that expired without a tap (no action was taken). */
     const val TIMEOUT = "timeout"
 
-    /** Word for a concrete result: a timeout reads "Timed out" instead of the generic "Not done". */
-    fun wordKey(r: ChoiceResult): String = if (r.status == TIMEOUT) "result.timeout" else wordKey(r.kind)
+    /**
+     * Word for a concrete result: a timeout reads "Timed out" instead of the generic "Not done";
+     * shadow verdicts read "Would act" / "Would wait" (never "Done" or "Answered").
+     */
+    fun wordKey(r: ChoiceResult): String = when (r.status) {
+        TIMEOUT -> "result.timeout"
+        SHADOW_WOULD_ACT -> "result.shadow_would_act"
+        SHADOW_NO_ACT -> "result.shadow_no_act"
+        else -> wordKey(r.kind)
+    }
+
+    /** Glyph for a concrete result: shadow verdicts use the observe mark, not the answer arrow. */
+    fun glyph(r: ChoiceResult): HandleGlyph =
+        if (r.status == SHADOW_WOULD_ACT || r.status == SHADOW_NO_ACT) HandleGlyph.RESULT_SHADOW else glyph(r.kind)
 
     /**
      * Feedback for a ready option that expired untouched. Only an *executable* option (at least
@@ -351,6 +378,22 @@ object ResultPolicy {
     fun record(history: List<ChoiceResult>, r: ChoiceResult): List<ChoiceResult> =
         (listOf(r) + history.filterNot { it.optionId == r.optionId && it.startedAt == r.startedAt })
             .sortedByDescending { it.updatedAt }.take(HISTORY)
+
+    /**
+     * History loaded from disk joined with results recorded in memory before it was loaded
+     * (e.g. a timeout fired before the first attach). Same option + same tap = one entry, the
+     * in-memory copy wins (it is the newer state); newest first, capped at [HISTORY]. Persisted
+     * entries still RUNNING never reported back across a process kill: they become a dismissed
+     * "interrupted" failure and never revive the handle.
+     */
+    fun merge(inMemory: List<ChoiceResult>, persisted: List<ChoiceResult>): List<ChoiceResult> {
+        val loaded = persisted.map {
+            if (it.kind == ResultKind.RUNNING) it.copy(kind = ResultKind.FAILED, status = "interrupted", dismissed = true) else it
+        }
+        val seen = HashSet<Pair<String, Long>>()
+        return (inMemory + loaded).filter { seen.add(it.optionId to it.startedAt) }
+            .sortedByDescending { it.updatedAt }.take(HISTORY)
+    }
 
     /** Rail open: keep a visible finished result on screen while the user reads it. */
     fun hold(r: ChoiceResult, now: Long): ChoiceResult =
