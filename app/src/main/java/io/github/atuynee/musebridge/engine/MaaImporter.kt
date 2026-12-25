@@ -27,6 +27,18 @@ data class MaaImportResult(val modes: List<ImportedMode>, val notes: List<Import
 object MaaImporter {
     const val MAX_NODES_PER_MODE = 500
 
+    /**
+     * Android key codes (as MaaFramework's ADB controller sends them) that an accessibility global
+     * action performs honestly: HOME, BACK, APP_SWITCH → recents, NOTIFICATION → open the shade.
+     * Every other code (volume, power, enter, letters…) cannot be injected and stays unsupported.
+     */
+    val KEY_INSTRUCTIONS: Map<Int, Instruction> = linkedMapOf(
+        3 to Instruction.HOME,
+        4 to Instruction.BACK,
+        187 to Instruction.RECENTS,
+        83 to Instruction.NOTIFICATIONS
+    )
+
     private val LIST_KINDS = listOf(
         "next" to GraphLink.KIND_NEXT,
         "interrupt" to GraphLink.KIND_INTERRUPT,
@@ -214,51 +226,85 @@ object MaaImporter {
         data class Fixed(val r: NRect) : Target()
     }
 
-    private fun target(v: Any?, def: JObj, name: String, res: Pair<Int, Int>, notes: MutableList<ImportNote>, what: String): Target {
+    private fun target(
+        v: Any?, def: JObj, name: String, res: Pair<Int, Int>, notes: MutableList<ImportNote>, what: String,
+        offsetV: Any? = param(def, "action", "target_offset")
+    ): Target {
         if (v == null || v == true) return Target.Self
         if (v is String) {
             notes.add(ImportNote(ReportLevel.WARN, name, "$what references node '$v'; using this node's own recognition box"))
             return Target.Self
         }
         val r = rect(v, res) ?: return Target.Self
-        return Target.Fixed(offset(r, param(def, "action", "target_offset"), res))
+        return Target.Fixed(offset(r, offsetV, res))
     }
 
-    /** `[r,g,b]` or `[[r,g,b], …]` → list of triples; null when the shape is anything else. */
-    private fun colorBounds(v: Any?): List<List<Int>>? {
-        fun triple(x: Any?): List<Int>? {
+    /** `[c…]` or `[[c…], …]` with [n] channels → list of tuples; null when the shape is anything else. */
+    private fun colorBounds(v: Any?, n: Int): List<List<Int>>? {
+        fun tuple(x: Any?): List<Int>? {
             val l = x as? List<*> ?: return null
-            if (l.size != 3 || l.any { it !is Number }) return null
+            if (l.size != n || l.any { it !is Number }) return null
             return l.map { (it as Number).toInt() }
         }
         val l = v as? List<*> ?: return null
         if (l.isEmpty()) return null
-        if (l.all { it is Number }) return triple(l)?.let { listOf(it) }
-        return l.map { triple(it) ?: return null }
+        if (l.all { it is Number }) return tuple(l)?.let { listOf(it) }
+        return l.map { tuple(it) ?: return null }
     }
 
     /**
-     * MaaFramework ColorMatch → [WaitCondition.ColorMatch]. Only `method` 4 (RGB, the default) is
-     * supported; `lower`/`upper` pair up into ranges (a pixel in any range counts); `count` pixels
-     * at the reference resolution become a fraction of the frame. Returns the condition, or null
-     * and the reason the definition cannot be imported.
+     * ColorMatch `method` → colour space. MaaFramework passes OpenCV ColorConversionCodes:
+     * 4 (RGB, default), 40 (HSV), 6 (GRAY). The names "RGB", "HSV", "GRAY"/"GREY" are accepted
+     * too. Anything else (e.g. 66 = HSV_FULL) is null = unsupported.
+     */
+    fun colorMethod(v: Any?): ColorMethod? = when (v) {
+        null -> ColorMethod.RGB
+        is Number -> when (v.toDouble()) {
+            4.0 -> ColorMethod.RGB
+            40.0 -> ColorMethod.HSV
+            6.0 -> ColorMethod.GRAY
+            else -> null
+        }
+        is String -> when (v.trim().uppercase()) {
+            "RGB" -> ColorMethod.RGB
+            "HSV" -> ColorMethod.HSV
+            "GRAY", "GREY" -> ColorMethod.GRAY
+            else -> null
+        }
+        else -> null
+    }
+
+    /**
+     * MaaFramework ColorMatch → [WaitCondition.ColorMatch]. `method` 4 (RGB, default), 40 (HSV,
+     * OpenCV scale H 0..179) and 6 (grey, one value) are supported; `lower`/`upper` pair up into
+     * ranges (a pixel in any range counts); `count` pixels at the reference resolution become a
+     * fraction of the frame. Returns the condition, or null and the reason the definition cannot
+     * be imported.
      */
     private fun colorMatch(
         def: JObj, name: String, area: NRect, res: Pair<Int, Int>, inverse: Boolean, notes: MutableList<ImportNote>
     ): Pair<WaitCondition.ColorMatch?, String?> {
-        val method = param(def, "recognition", "method")
-        if (method != null && (method as? Number)?.toDouble() != 4.0) {
-            return null to "ColorMatch method $method (only 4 = RGB is supported)"
+        val methodRaw = param(def, "recognition", "method")
+        val method = colorMethod(methodRaw)
+            ?: return null to "ColorMatch method $methodRaw (supported: 4 RGB, 40 HSV, 6 GRAY)"
+        val shape = when (method) {
+            ColorMethod.RGB -> "[r,g,b]"
+            ColorMethod.HSV -> "[h,s,v]"
+            ColorMethod.GRAY -> "[v]"
         }
-        val lower = colorBounds(param(def, "recognition", "lower"))
-            ?: return null to "ColorMatch lower must be [r,g,b] or a list of [r,g,b]"
-        val upper = colorBounds(param(def, "recognition", "upper"))
-            ?: return null to "ColorMatch upper must be [r,g,b] or a list of [r,g,b]"
+        val lower = colorBounds(param(def, "recognition", "lower"), method.channels)
+            ?: return null to "ColorMatch lower must be $shape or a list of $shape"
+        val upper = colorBounds(param(def, "recognition", "upper"), method.channels)
+            ?: return null to "ColorMatch upper must be $shape or a list of $shape"
         if (lower.size != upper.size) return null to "ColorMatch has ${lower.size} lower but ${upper.size} upper bound(s)"
         val ranges = try {
-            lower.indices.map { ColorRange(lower[it], upper[it]) }
+            lower.indices.map { ColorRange(lower[it], upper[it], method) }
         } catch (e: IllegalArgumentException) {
             return null to "ColorMatch range: ${e.message}"
+        }
+        if (ranges.any { it.wrapsHue }) {
+            notes.add(ImportNote(ReportLevel.WARN, name, "ColorMatch HSV range with lower hue above upper hue wraps through red (0); " +
+                "MaaFramework/OpenCV would match nothing for it"))
         }
         val countRaw = param(def, "recognition", "count")
         val count = if (countRaw == null) 1.0 else (countRaw as? Number)?.toDouble()
@@ -274,6 +320,55 @@ object MaaImporter {
             notes.add(ImportNote(ReportLevel.WARN, name, "ColorMatch connected: true approximated by the total pixel count (looser)"))
         }
         return WaitCondition.ColorMatch(area, ranges, count / refPixels, inverse) to null
+    }
+
+    /**
+     * MaaFramework MultiSwipe `swipes` → [Action.MultiSwipe]. Per swipe: `starting` (ms after the
+     * action starts, default 0 — so swipes without it run at the same time, as in MaaFramework),
+     * `begin` (default: the node's box, i.e. [self]), `end` (must be a fixed point), `begin_offset`
+     * / `end_offset`, `duration` (default 200). Returns the action, or null and the reason.
+     */
+    private fun multiSwipe(
+        v: Any?, def: JObj, name: String, res: Pair<Int, Int>, notes: MutableList<ImportNote>,
+        self: Pair<Double, Double>, onSelfBegin: (String) -> Unit
+    ): Pair<Action.MultiSwipe?, String?> {
+        val list = v as? List<*>
+        if (list.isNullOrEmpty()) return null to "MultiSwipe needs a non-empty swipes list"
+        if (list.size > Action.MultiSwipe.MAX_STROKES) {
+            return null to "MultiSwipe with ${list.size} swipes (at most ${Action.MultiSwipe.MAX_STROKES})"
+        }
+        fun multiPoint(p: Any?) = (p as? List<*>)?.firstOrNull() is List<*>
+        val strokes = mutableListOf<SwipeStroke>()
+        for ((i, item) in list.withIndex()) {
+            val n = i + 1
+            val sw = asObj(item) ?: return null to "MultiSwipe swipe $n is not an object"
+            if (sw["only_hover"] == true) return null to "MultiSwipe swipe $n only_hover (accessibility gestures always touch)"
+            if (multiPoint(sw["begin"]) || multiPoint(sw["end"])) return null to "MultiSwipe swipe $n uses several points for begin/end"
+            val startRaw = sw["starting"]
+            val start = if (startRaw == null) 0L else (startRaw as? Number)?.toLong()?.takeIf { it >= 0 }
+                ?: return null to "MultiSwipe swipe $n starting must be a number ≥ 0"
+            val durRaw = sw["duration"]
+            val dur = if (durRaw == null) 200L else (durRaw as? Number)?.toLong()?.takeIf { it >= 1 }
+                ?: return null to "MultiSwipe swipe $n duration must be a number ≥ 1"
+            if (start + dur > Action.MultiSwipe.MAX_TOTAL_MS) {
+                return null to "MultiSwipe swipe $n ends at ${start + dur}ms (at most ${Action.MultiSwipe.MAX_TOTAL_MS}ms)"
+            }
+            val bt = target(sw["begin"], def, name, res, notes, "MultiSwipe swipe $n begin", sw["begin_offset"])
+            val b = when (bt) {
+                is Target.Fixed -> bt.r.centerX to bt.r.centerY
+                Target.Self -> self.also { onSelfBegin("swipe $n begin") }
+            }
+            val et = target(sw["end"], def, name, res, notes, "MultiSwipe swipe $n end", sw["end_offset"])
+            if (et !is Target.Fixed) return null to "MultiSwipe swipe $n without a fixed end point"
+            if (((sw["end_hold"] as? Number)?.toLong() ?: 0L) > 0) {
+                notes.add(ImportNote(ReportLevel.WARN, name, "MultiSwipe swipe $n end_hold ignored: the finger lifts at the end of the stroke"))
+            }
+            strokes.add(SwipeStroke(b.first, b.second, et.r.centerX, et.r.centerY, start, dur))
+        }
+        if (strokes.any { s -> strokes.any { it !== s && it.startMs < s.endMs && s.startMs < it.endMs } }) {
+            notes.add(ImportNote(ReportLevel.INFO, name, "MultiSwipe strokes overlap in time: dispatched as one multi-finger gesture"))
+        }
+        return Action.MultiSwipe(strokes) to null
     }
 
     private fun convert(
@@ -332,7 +427,8 @@ object MaaImporter {
                     problems.add(problem ?: "ColorMatch definition")
                 } else {
                     pre.add(cond)
-                    notes.add(ImportNote(ReportLevel.INFO, name, "ColorMatch checked on a downscaled screenshot (needs Android 11+)"))
+                    notes.add(ImportNote(ReportLevel.INFO, name, "ColorMatch checked on a downscaled screenshot (needs Android 11+)" +
+                        if (cond.method == ColorMethod.RGB) "" else "; ${cond.method.name} is computed from the downscaled (averaged) pixels"))
                 }
             }
             "DirectHit" -> if (inverse) problems.add("inverse DirectHit never matches")
@@ -381,13 +477,21 @@ object MaaImporter {
                         ((param(def, "action", "duration") as? Number)?.toLong() ?: 200L).coerceIn(1, 10_000))
                 }
             }
+            "MultiSwipe" -> {
+                instruction = Instruction.SWIPE
+                val self = Polygon.bounds(polygon).let { it.centerX to it.centerY }
+                val (ms, problem) = multiSwipe(param(def, "action", "swipes"), def, name, res, notes, self) { colorSelf(Target.Self, it) }
+                if (ms == null) problems.add(problem ?: "MultiSwipe definition") else gesture = ms
+            }
             "Key", "ClickKey" -> {
                 val keys = param(def, "action", "key")
                 val k = (first(keys) as? Number)?.toInt()
-                when (k) {
-                    4 -> instruction = Instruction.BACK
-                    3 -> instruction = Instruction.HOME
-                    else -> problems.add("key code $k (only 3 HOME and 4 BACK are supported)")
+                val mapped = k?.let { KEY_INSTRUCTIONS[it] }
+                if (mapped == null) {
+                    problems.add("key code $k (supported: " + KEY_INSTRUCTIONS.entries.joinToString { "${it.key} ${it.value.name}" } + ")")
+                } else {
+                    instruction = mapped
+                    if (keys is List<*> && keys.size > 1) notes.add(ImportNote(ReportLevel.WARN, name, "${keys.size} key codes; only the first is pressed"))
                 }
             }
             "InputText" -> {

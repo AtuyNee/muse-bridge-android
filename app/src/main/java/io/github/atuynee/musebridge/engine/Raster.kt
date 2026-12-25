@@ -55,8 +55,13 @@ class Raster(val width: Int, val height: Int, val argb: IntArray) {
         return Raster(nw, nh, out)
     }
 
-    /** Number of pixels inside the normalized [roi] whose colour falls in any of [ranges]. */
+    /**
+     * Number of pixels inside the normalized [roi] whose colour falls in any of [ranges]. Each
+     * pixel is converted to the ranges' colour space (RGB / HSV / grey) once when they share it.
+     */
     fun countInRanges(roi: NRect, ranges: List<ColorRange>): Int {
+        val method = ranges.firstOrNull()?.method
+        val shared = method != null && ranges.all { it.method == method }
         val r = roi.clamped()
         // Small epsilons keep exact pixel edges (e.g. 640/1280 of a 360-wide frame) from
         // gaining or losing a column through floating-point rounding.
@@ -67,7 +72,8 @@ class Raster(val width: Int, val height: Int, val argb: IntArray) {
         var n = 0
         for (y in y0 until y1) for (x in x0 until x1) {
             val p = argb[y * width + x]
-            if (ranges.any { it.contains(p) }) n++
+            val hit = if (shared) method!!.convert(p).let { v -> ranges.any { it.containsConverted(v) } } else ranges.any { it.contains(p) }
+            if (hit) n++
         }
         return n
     }

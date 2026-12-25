@@ -45,6 +45,9 @@ object SandboxLogic {
             is Action.Tap -> Action.Tap(cx(planned.x), cy(planned.y))
             is Action.Hold -> planned.copy(x = cx(planned.x), y = cy(planned.y))
             is Action.Swipe -> planned.copy(x1 = cx(planned.x1), y1 = cy(planned.y1), x2 = cx(planned.x2), y2 = cy(planned.y2))
+            is Action.MultiSwipe -> planned.copy(strokes = planned.strokes.map {
+                it.copy(x1 = cx(it.x1), y1 = cy(it.y1), x2 = cx(it.x2), y2 = cy(it.y2))
+            })
             else -> planned
         }
     }
@@ -53,6 +56,7 @@ object SandboxLogic {
         is Action.Tap -> a.x to a.y
         is Action.Hold -> a.x to a.y
         is Action.Swipe -> a.x1 to a.y1
+        is Action.MultiSwipe -> a.strokes.first().let { it.x1 to it.y1 }
         else -> null
     }
 

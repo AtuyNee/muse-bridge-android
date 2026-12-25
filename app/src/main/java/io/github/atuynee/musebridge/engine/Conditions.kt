@@ -56,9 +56,10 @@ sealed class WaitCondition {
 
     /**
      * MaaFramework-style ColorMatch: at least `max(1, ceil(minFraction × frame pixels))` pixels
-     * inside [roi] fall in any of [ranges] (inclusive RGB bounds). [minFraction] is the pixel count
-     * relative to the whole frame, so it does not depend on the screenshot's resolution.
-     * With [inverse] the condition holds when that many pixels are *not* found.
+     * inside [roi] fall in any of [ranges] (inclusive bounds in the ranges' [ColorMethod]: RGB,
+     * HSV or grey). [minFraction] is the pixel count relative to the whole frame, so it does not
+     * depend on the screenshot's resolution. With [inverse] the condition holds when that many
+     * pixels are *not* found. All ranges share one method.
      */
     data class ColorMatch(
         val roi: NRect,
@@ -66,15 +67,22 @@ sealed class WaitCondition {
         val minFraction: Double,
         val inverse: Boolean = false
     ) : WaitCondition() {
+        init {
+            require(ranges.map { it.method }.distinct().size <= 1) { "colour ranges must all use the same method" }
+        }
+
+        val method: ColorMethod get() = ranges.firstOrNull()?.method ?: ColorMethod.RGB
+
         override val wire = "color_match"
-        override fun body() = mapOf(
+        /** `method` is written only when not RGB, so RGB conditions serialize exactly as before. */
+        override fun body() = linkedMapOf<String, Any?>(
             "roi" to roi.toJson(),
             "ranges" to ranges.map { it.toJson() },
             "min_fraction" to minFraction,
             "inverse" to inverse
-        )
-        override fun describe() = "${ranges.size} colour range(s) ${if (inverse) "absent" else "present"} in roi " +
-            "(≥ %.4f%% of frame)".format(minFraction * 100)
+        ).also { if (method != ColorMethod.RGB) it["method"] = method.wire }
+        override fun describe() = "${ranges.size} ${if (method == ColorMethod.RGB) "" else method.name + " "}colour range(s) " +
+            "${if (inverse) "absent" else "present"} in roi (≥ %.4f%% of frame)".format(minFraction * 100)
 
         /** Pixels needed on a frame of [w] × [h]; never less than one. */
         fun required(w: Int, h: Int): Int = maxOf(1, Math.ceil(minFraction * w * h - 1e-9).toInt())
@@ -116,7 +124,7 @@ sealed class WaitCondition {
             "frame_stable" -> FrameStable(o.long("stable_ms", 600), o.num("max_diff", 0.02))
             "color_match" -> ColorMatch(
                 NRect.fromJson(o["roi"]) ?: NRect.FULL,
-                o.list("ranges").map { ColorRange.fromJson(it) }.also {
+                ColorMethod.fromWire(o.strOrNull("method")).let { m -> o.list("ranges").map { ColorRange.fromJson(it, m) } }.also {
                     require(it.isNotEmpty()) { "color_match needs at least one range" }
                 },
                 o.num("min_fraction", 0.0).also { require(it in 0.0..1.0) { "min_fraction must be within 0..1" } },
@@ -127,30 +135,94 @@ sealed class WaitCondition {
     }
 }
 
-/** Inclusive RGB bounds, each channel 0..255 with lower ≤ upper. */
-data class ColorRange(val lower: List<Int>, val upper: List<Int>) {
-    init {
-        require(lower.size == 3 && upper.size == 3) { "colour range needs 3 lower and 3 upper values" }
-        require((lower + upper).all { it in 0..255 }) { "colour values must be within 0..255" }
-        require((0..2).all { lower[it] <= upper[it] }) { "colour range lower must not exceed upper" }
-    }
+/**
+ * Colour space a [ColorRange] is checked in. These are the OpenCV conversions MaaFramework's
+ * ColorMatch `method` selects (screenshots there are BGR): 4 → RGB, 40 → HSV, 6 → grey.
+ */
+enum class ColorMethod(val wire: String, val channels: Int) {
+    /** COLOR_BGR2RGB (MaaFramework `method` 4, the default). */
+    RGB("rgb", 3),
+    /** COLOR_BGR2HSV (`method` 40), 8-bit OpenCV scale: H 0..179 (degrees / 2), S and V 0..255. */
+    HSV("hsv", 3),
+    /** COLOR_BGR2GRAY (`method` 6): one channel, round(0.299 R + 0.587 G + 0.114 B). */
+    GRAY("gray", 1);
 
-    fun contains(argb: Int): Boolean {
+    /** The pixel's channel values in this space, packed as `c0 shl 16 or c1 shl 8 or c2` (grey: c0 only). */
+    fun convert(argb: Int): Int {
         val r = (argb shr 16) and 0xFF
         val g = (argb shr 8) and 0xFF
         val b = argb and 0xFF
-        return r in lower[0]..upper[0] && g in lower[1]..upper[1] && b in lower[2]..upper[2]
+        return when (this) {
+            RGB -> argb and 0xFFFFFF
+            HSV -> hsv(r, g, b)
+            GRAY -> ((r * 299 + g * 587 + b * 114 + 500) / 1000) shl 16
+        }
+    }
+
+    companion object {
+        /** Missing → RGB (conditions written before HSV/grey support). */
+        fun fromWire(s: String?): ColorMethod =
+            if (s == null) RGB else entries.firstOrNull { it.wire == s } ?: throw IllegalArgumentException("unknown colour method '$s'")
+
+        /** OpenCV 8-bit HSV: V = max, S = round(255·(max−min)/max), H = round(hue° / 2) with 180 → 0. Packed like [convert]. */
+        fun hsv(r: Int, g: Int, b: Int): Int {
+            val max = maxOf(r, g, b)
+            val d = max - minOf(r, g, b)
+            val s = if (max == 0) 0 else (255.0 * d / max + 0.5).toInt()
+            var h = 0.0
+            if (d != 0) {
+                // Ties go to R, then G — the same order OpenCV uses.
+                h = when (max) {
+                    r -> 60.0 * (g - b) / d
+                    g -> 120.0 + 60.0 * (b - r) / d
+                    else -> 240.0 + 60.0 * (r - g) / d
+                }
+                if (h < 0) h += 360.0
+            }
+            val hh = (h / 2 + 0.5).toInt() % 180
+            return (hh shl 16) or (s shl 8) or max
+        }
+    }
+}
+
+/**
+ * Inclusive bounds in [method]'s space: 3 channels (RGB, HSV) or 1 (grey), each 0..255 with
+ * lower ≤ upper. HSV hue may wrap through red: a lower hue above the upper hue means
+ * "hue ≥ lower or hue ≤ upper" (e.g. 170..10).
+ */
+data class ColorRange(val lower: List<Int>, val upper: List<Int>, val method: ColorMethod = ColorMethod.RGB) {
+    init {
+        val n = method.channels
+        require(lower.size == n && upper.size == n) { "${method.name} colour range needs $n lower and $n upper value(s)" }
+        require((lower + upper).all { it in 0..255 }) { "colour values must be within 0..255" }
+        require((0 until n).all { lower[it] <= upper[it] || (it == 0 && method == ColorMethod.HSV) }) { "colour range lower must not exceed upper" }
+    }
+
+    /** True for an HSV range whose hue interval wraps through 0. */
+    val wrapsHue: Boolean = method == ColorMethod.HSV && lower[0] > upper[0]
+
+    fun contains(argb: Int): Boolean = containsConverted(method.convert(argb))
+
+    /** [v] is a pixel already converted with [ColorMethod.convert] of this range's [method]. */
+    fun containsConverted(v: Int): Boolean {
+        for (i in 0 until method.channels) {
+            val c = (v shr (16 - 8 * i)) and 0xFF
+            val ok = if (i == 0 && wrapsHue) c >= lower[0] || c <= upper[0] else c in lower[i]..upper[i]
+            if (!ok) return false
+        }
+        return true
     }
 
     fun toJson(): List<Int> = lower + upper
 
     companion object {
-        /** `[lr, lg, lb, ur, ug, ub]`. */
-        fun fromJson(any: Any?): ColorRange {
+        /** `[lower…, upper…]`: `[l1, l2, l3, u1, u2, u3]` for RGB/HSV, `[l, u]` for grey. */
+        fun fromJson(any: Any?, method: ColorMethod = ColorMethod.RGB): ColorRange {
             val l = (any as? List<*>)?.map { (it as? Number)?.toInt() ?: throw IllegalArgumentException("colour range must be numbers") }
                 ?: throw IllegalArgumentException("colour range must be an array")
-            require(l.size == 6) { "colour range needs 6 values" }
-            return ColorRange(l.subList(0, 3), l.subList(3, 6))
+            val n = method.channels
+            require(l.size == 2 * n) { "${method.name} colour range needs ${2 * n} values" }
+            return ColorRange(l.subList(0, n), l.subList(n, 2 * n), method)
         }
     }
 }

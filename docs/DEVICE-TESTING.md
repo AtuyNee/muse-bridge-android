@@ -129,6 +129,12 @@ All of these are on the dashboard under **Setup checklist**.
   - [ ] The report has **0 unsupported** nodes. `DemoAlreadyDone` is a ColorMatch node and now imports as a colour wait (a green-pixel condition) instead of an *ask user* step. The package's own description text still calls it unsupported; that text is older than ColorMatch support.
   - [ ] **Approve & install** → **Open … in sandbox**: the step list shows the colour condition on `DemoAlreadyDone`.
 - [ ] From the daemon: `install examples/packages/synthetic-maa-demo.musebridge` → the phone asks for approval; **Cancel (install nothing)** installs nothing.
+- [ ] Wider Maa subset (write a tiny test pipeline of your own against your test app; synthetic values only):
+  - [ ] HSV ColorMatch (`"method": 40`, e.g. red as `lower [[0,100,100],[170,100,100]]`, `upper [[10,255,255],[179,255,255]]`) and a wrap-around range (`lower [170,100,100]`, `upper [10,255,255]`, the report shows the wrap WARN): shadow mode says `colour matched` on a red element and `NOT matched` without it. Try a small red icon on grey: note whether downscaling drops it (saturation averages out) and what `count` still matches.
+  - [ ] Grey ColorMatch (`"method": 6`, `lower [200]`, `upper [255]`) matches a white area and not a dark one, in shadow mode and in an auto run.
+  - [ ] Method 66 (or any other) imports as *ask user* with `ColorMatch method 66` in the report.
+  - [ ] MultiSwipe with two sequential swipes (`starting` 0 and 600) scrolls twice in step-by-step; a two-finger pinch (both `starting` 0, opposite directions) zooms a map/photo test view. Note whether the timing looks like the durations given; a device that rejects the gesture must fail the step with `multi-swipe rejected …` or `gesture cancelled`, never hang.
+  - [ ] Key 187 opens recents and key 83 opens the notification shade (both only while an allowlisted app is in front, like Back/Home). Key 24 imports as *ask user*.
 - [ ] If you have a real MaaFramework resource pack of your own, import it only to read the report. Do not run its modes in this pass.
 
 ## 11. Daemon screenshots and keyframe waits

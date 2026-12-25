@@ -38,6 +38,47 @@ sealed class Action {
         override fun describe() = "Home"
     }
 
+    /** Accessibility global action "recent apps" (Android KEYCODE_APP_SWITCH). */
+    data object Recents : Action() {
+        override val wire = "recents"
+        override fun body() = emptyMap<String, Any?>()
+        override fun describe() = "Recents"
+    }
+
+    /** Accessibility global action "open notifications" (opens the shade; does not toggle it). */
+    data object Notifications : Action() {
+        override val wire = "notifications"
+        override fun body() = emptyMap<String, Any?>()
+        override fun describe() = "Notifications"
+    }
+
+    /**
+     * Several straight strokes dispatched as one gesture (MaaFramework MultiSwipe). Each stroke
+     * starts [SwipeStroke.startMs] after the gesture begins, so strokes can overlap (several
+     * fingers at once) or follow one another. At most [MAX_STROKES] strokes, all finished within
+     * [MAX_TOTAL_MS].
+     */
+    data class MultiSwipe(val strokes: List<SwipeStroke>) : Action() {
+        init {
+            require(strokes.size in 1..MAX_STROKES) { "multi_swipe needs 1..$MAX_STROKES swipes" }
+            require(strokes.all { it.startMs >= 0 && it.durationMs >= 1 && it.endMs <= MAX_TOTAL_MS }) {
+                "multi_swipe swipes must start at ≥ 0 ms, last ≥ 1 ms and end within ${MAX_TOTAL_MS}ms"
+            }
+        }
+
+        val totalMs: Long get() = strokes.maxOf { it.endMs }
+
+        override val wire = "multi_swipe"
+        override fun body() = mapOf("swipes" to strokes.map { it.toJson() })
+        override fun describe() = "multi-swipe ${strokes.size} stroke(s) in ${totalMs}ms"
+
+        companion object {
+            /** Conservative: GestureDescription.getMaxStrokeCount() is at least 10 on supported versions. */
+            const val MAX_STROKES = 10
+            const val MAX_TOTAL_MS = 10_000L
+        }
+    }
+
     /** Set text into the focused editable field, or the editable whose hint/label matches [target]. */
     data class SetText(val text: String, val target: String? = null) : Action() {
         override val wire = "set_text"
@@ -76,6 +117,17 @@ sealed class Action {
             "hold" -> Hold(o.num("x", -1.0).checkNorm("x"), o.num("y", -1.0).checkNorm("y"), o.long("ms", 800).coerceIn(1, 10_000))
             "back" -> Back
             "home" -> Home
+            "recents" -> Recents
+            "notifications" -> Notifications
+            "multi_swipe" -> MultiSwipe(o.objList("swipes").also {
+                require(o.list("swipes").size == it.size) { "multi_swipe swipes must be objects" }
+            }.map { s ->
+                SwipeStroke(
+                    s.num("x1", -1.0).checkNorm("x1"), s.num("y1", -1.0).checkNorm("y1"),
+                    s.num("x2", -1.0).checkNorm("x2"), s.num("y2", -1.0).checkNorm("y2"),
+                    s.long("start_ms", 0), s.long("ms", 300)
+                )
+            })
             "set_text" -> SetText(o.str("text"), o.strOrNull("target"))
             "tap_text" -> TapText(o.str("text").also { require(it.isNotEmpty()) { "tap_text needs text" } })
             "launch_app" -> LaunchApp(o.str("package").also {
@@ -95,6 +147,19 @@ sealed class Action {
             return this
         }
     }
+}
+
+/** One finger of an [Action.MultiSwipe]: a straight stroke from (x1,y1) to (x2,y2), normalized. */
+data class SwipeStroke(
+    val x1: Double, val y1: Double, val x2: Double, val y2: Double,
+    val startMs: Long = 0,
+    val durationMs: Long = 300
+) {
+    val endMs: Long get() = startMs + durationMs
+
+    fun toJson(): Map<String, Any?> = linkedMapOf(
+        "x1" to r4(x1), "y1" to r4(y1), "x2" to r4(x2), "y2" to r4(y2), "start_ms" to startMs, "ms" to durationMs
+    )
 }
 
 /**

@@ -153,6 +153,9 @@ late. Actions run in order; the first failure stops the plan.
 | `hold` | `x`, `y`, `ms` (default 800) |
 | `back` | — |
 | `home` | — |
+| `recents` | — (accessibility global action "recent apps") |
+| `notifications` | — (opens the notification shade) |
+| `multi_swipe` | `swipes` (1–10 objects: `x1`, `y1`, `x2`, `y2`, `start_ms` (≥ 0, default 0), `ms` (default 300)); dispatched as one gesture, strokes overlapping in time are several fingers; every stroke must end within 10000 ms |
 | `set_text` | `text`, `target` (optional: match against hint / description / view id; default = focused field). Password fields are never targeted. |
 | `tap_text` | `text` — clicks the node whose text/description matches (exact first, then contains) |
 | `wait` | `until` (condition, §7), `timeout_ms` (100–60000). Keyframe conditions in daemon plans must carry `graph` (see §7). |
@@ -212,7 +215,7 @@ undo in the Preview sandbox.
 | `text_gone` | `text` | no on-screen text matches |
 | `loading_gone` | — | no progress-bar class and no short "loading…/memuat…" text |
 | `frame_stable` | `stable_ms`, `max_diff` | consecutive screenshots differ ≤ `max_diff` for `stable_ms` (needs Android 11+) |
-| `color_match` | `roi` (normalized `[l,t,r,b]`, default whole screen), `ranges` (`[[lr,lg,lb,ur,ug,ub], …]`), `min_fraction` (0..1 of the frame's pixels), `inverse` | at least `max(1, ⌈min_fraction × frame pixels⌉)` pixels in `roi` fall in any range (with `inverse`: fewer than that); evaluated on a downscaled screenshot (needs Android 11+) |
+| `color_match` | `roi` (normalized `[l,t,r,b]`, default whole screen), `method` (`rgb` default, `hsv`, `gray`), `ranges` (`[[l1,l2,l3,u1,u2,u3], …]` in RGB or HSV — H 0..179, S/V 0..255, lower hue > upper hue wraps through red — or `[[l,u], …]` for grey), `min_fraction` (0..1 of the frame's pixels), `inverse` | at least `max(1, ⌈min_fraction × frame pixels⌉)` pixels in `roi` fall in any range (with `inverse`: fewer than that); evaluated on a downscaled screenshot (needs Android 11+) |
 
 **Keyframe conditions in daemon `wait` actions.** Inside a storyboard run, `step` refers to the
 running graph and `graph` is left out (ignored if present), exactly as before. In a daemon plan

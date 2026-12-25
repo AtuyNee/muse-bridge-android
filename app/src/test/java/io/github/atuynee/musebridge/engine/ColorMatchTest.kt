@@ -115,7 +115,7 @@ class ColorMatchTest {
             """{"recognition":"ColorMatch","lower":[255,0,0],"upper":[200,60,60]}""" to "lower must not exceed upper",
             """{"recognition":"ColorMatch","lower":[200,0,0],"upper":[255,60,60],"count":"many"}""" to "count must be a number",
             """{"recognition":"ColorMatch","lower":[200,0,0],"upper":[255,60,60],"count":0}""" to "at least 1",
-            """{"recognition":"ColorMatch","method":6,"lower":[100],"upper":[200]}""" to "method 6"
+            """{"recognition":"ColorMatch","method":66,"lower":[0,0,0],"upper":[255,255,255]}""" to "method 66"
         )
         for ((json, reason) in bad) {
             val r = importNode(json)

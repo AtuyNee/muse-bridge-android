@@ -107,13 +107,14 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 | `FeatureMatch` | same as TemplateMatch | approximation, reported as WARN |
 | `OCR` with `expected` | text condition on the **accessibility tree** | no on-device OCR: only works where the app exposes text (not games/canvas) |
 | `OCR` without `expected` | always recognised | WARN |
-| `ColorMatch` (`method` 4 = RGB, default) | colour condition on the screenshot: `lower`/`upper` (one `[r,g,b]` pair or lists of pairs; a pixel in any range counts), `count` (default 1), `roi` | `count` is scaled by area from the package resolution; counted on a downscaled frame; `connected: true` approximated by the total count (WARN); Click on the own box taps the `roi` centre (WARN); HSV/grey methods and malformed bounds/count are UNSUPPORTED; needs Android 11+ |
+| `ColorMatch` (`method` 4 = RGB default, 40 = HSV, 6 = GRAY; or the names `"RGB"`/`"HSV"`/`"GRAY"`) | colour condition on the screenshot: `lower`/`upper` (one `[r,g,b]` / `[h,s,v]` / `[v]` bound or lists of them; a pixel in any range counts), `count` (default 1), `roi` | HSV uses the OpenCV 8-bit scale (H 0..179); lower hue > upper hue wraps through red (WARN: OpenCV would match nothing); grey = round(0.299 R + 0.587 G + 0.114 B); `count` is scaled by area from the package resolution; counted (and HSV/grey converted) on a downscaled frame; `connected: true` approximated by the total count (WARN); Click on the own box taps the `roi` centre (WARN); other methods (e.g. 66 HSV_FULL) and malformed bounds/count are UNSUPPORTED; needs Android 11+ |
 | `DirectHit` | always recognised | |
 | `inverse: true` | "keyframe/text/colour gone" condition | |
 | `Click` (self / fixed `target`) | tap centre / tap point | `target` naming another node uses this node's box (WARN) |
 | `LongPress` | hold, `duration` | |
 | `Swipe` with fixed `begin`/`end` | swipe, `duration` | `begin` from the recognition box is allowed; `end` must be fixed |
-| `Key` / `ClickKey` 4, 3 | Back, Home | other key codes unsupported |
+| `MultiSwipe` | one gesture of up to 10 straight strokes; per swipe `begin` (default: the recognition box), fixed `end`, `begin_offset`/`end_offset`, `duration` (default 200), `starting` (default 0) | strokes overlapping in time are several fingers at once (INFO); everything must end within 10 s; `end_hold` ignored (WARN); `only_hover`, multi-point `end`, > 10 strokes, bad numbers are UNSUPPORTED |
+| `Key` / `ClickKey` 3, 4, 187, 83 | Home, Back, Recents (APP_SWITCH), open notifications (NOTIFICATION; opens, does not toggle) | accessibility global actions; only the first code of a list is pressed (WARN); other key codes unsupported |
 | `InputText` | set text on the focused field | |
 | `StartApp` | launch app (only if the app is on the allowlist at run time) | |
 | `StopTask` | terminal step: run ends with `done` | |
@@ -125,8 +126,9 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 
 ### What is not supported (reported, never silently skipped)
 
-`ColorMatch` with `method` other than 4 (HSV, grey), `NeuralNetworkClassify`, `NeuralNetworkDetect`, `Custom` recognition, `Custom` and
-`StopApp` actions (no root), key codes other than 3/4, Swipe without a fixed end, `MultiSwipe`,
+`ColorMatch` with `method` other than 4/40/6, `NeuralNetworkClassify`, `NeuralNetworkDetect`, `Custom` recognition, `Custom` and
+`StopApp` actions (no root), key codes other than 3/4/187/83 (accessibility cannot inject other keys),
+Swipe without a fixed end, `MultiSwipe` with `only_hover` or multi-point ends,
 template `green_mask`/`method`/`order_by`/`index`, `rate_limit`, `timeout`, `focus` and other
 fields not listed above. The last group of fields is ignored, and not every ignored field gets a
 report line.

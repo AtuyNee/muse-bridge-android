@@ -12,7 +12,9 @@ enum class Instruction(val wire: String, val label: String) {
     HOLD("hold", "Hold (taught)"),
     HOME("home", "Press Home"),
     INPUT_TEXT("input_text", "Input text"),
-    START_APP("start_app", "Start app");
+    START_APP("start_app", "Start app"),
+    RECENTS("recents", "Open recents"),
+    NOTIFICATIONS("notifications", "Open notifications");
 
     companion object {
         fun fromWire(s: String?): Instruction =
@@ -55,11 +57,13 @@ data class Step(
     fun plannedAction(): Action? = when (instruction) {
         Instruction.TAP_CENTER -> gesture as? Action.Tap ?: Action.Tap(region.centerX, region.centerY)
         Instruction.BACK -> Action.Back
-        Instruction.SWIPE -> gesture as? Action.Swipe
+        Instruction.SWIPE -> gesture?.takeIf { it is Action.Swipe || it is Action.MultiSwipe }
         Instruction.HOLD -> gesture as? Action.Hold
         Instruction.HOME -> Action.Home
         Instruction.INPUT_TEXT -> gesture as? Action.SetText
         Instruction.START_APP -> gesture as? Action.LaunchApp
+        Instruction.RECENTS -> Action.Recents
+        Instruction.NOTIFICATIONS -> Action.Notifications
         Instruction.WAIT_APPEAR, Instruction.WAIT_DISAPPEAR, Instruction.NEVER_TAP, Instruction.ASK_USER -> null
     }
 
@@ -113,7 +117,8 @@ data class Step(
             val stable = WaitCondition.FrameStable()
             return when (instruction) {
                 Instruction.TAP_CENTER, Instruction.BACK, Instruction.SWIPE, Instruction.HOLD,
-                Instruction.HOME, Instruction.INPUT_TEXT, Instruction.START_APP ->
+                Instruction.HOME, Instruction.INPUT_TEXT, Instruction.START_APP,
+                Instruction.RECENTS, Instruction.NOTIFICATIONS ->
                     listOfNotNull(visible, textCond) to listOf(stable)
                 Instruction.WAIT_APPEAR -> listOf(visible) to emptyList()
                 Instruction.WAIT_DISAPPEAR -> listOf(WaitCondition.KeyframeGone(id)) to emptyList()

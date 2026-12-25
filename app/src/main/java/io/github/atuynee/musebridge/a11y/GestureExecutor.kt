@@ -70,6 +70,25 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
             }, a.durationMs, cb)
             is Action.Back -> cb(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "global action refused")
             is Action.Home -> cb(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME), "global action refused")
+            is Action.Recents -> cb(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS), "global action refused")
+            is Action.Notifications -> cb(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS), "global action refused")
+            is Action.MultiSwipe -> {
+                if (a.strokes.size > GestureDescription.getMaxStrokeCount()) {
+                    return cb(false, "${a.strokes.size} strokes exceed this device's limit of ${GestureDescription.getMaxStrokeCount()}")
+                }
+                val g = try {
+                    GestureDescription.Builder().apply {
+                        for (s in a.strokes) addStroke(GestureDescription.StrokeDescription(Path().apply {
+                            moveTo((s.x1 * w).toFloat(), (s.y1 * h).toFloat())
+                            lineTo((s.x2 * w).toFloat(), (s.y2 * h).toFloat())
+                        }, s.startMs, s.durationMs))
+                    }.build()
+                } catch (e: RuntimeException) {
+                    // StrokeDescription / Builder reject bad durations, coordinates or too many strokes.
+                    return cb(false, "multi-swipe rejected: ${e.message}")
+                }
+                dispatch(g, cb)
+            }
             is Action.SetText -> {
                 val root = svc.rootInActiveWindow ?: return cb(false, "no active window")
                 val node = TreeSerializer.findEditable(root, a.target) ?: return cb(false, "no editable field found")
@@ -111,7 +130,10 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
 
     fun stroke(path: Path, durationMs: Long, cb: (Boolean, String) -> Unit) {
         val d = durationMs.coerceIn(1, GestureDescription.getMaxGestureDuration())
-        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, d)).build()
+        dispatch(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, d)).build(), cb)
+    }
+
+    private fun dispatch(g: GestureDescription, cb: (Boolean, String) -> Unit) {
         val accepted = svc.dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) = cb(true, "")
             override fun onCancelled(gestureDescription: GestureDescription?) = cb(false, "gesture cancelled by the system")

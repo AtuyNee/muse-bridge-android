@@ -29,7 +29,7 @@ class MaaImporterTest {
         "target": [100, 100, 200, 100],
         "next": "StopHere"
       },
-      "ErrorDialog": { "recognition": "ColorMatch", "method": 40, "lower": [0,0,0], "upper": [180,255,255], "action": "Click" },
+      "ErrorDialog": { "recognition": "ColorMatch", "method": 66, "lower": [0,0,0], "upper": [255,255,255], "action": "Click" },
       "GoBack": { "action": "Key", "key": 4 },
       "StopHere": { "action": "StopTask", "next": ["StartDemo"] },
       "Unreached": { "action": "Click" }
@@ -91,8 +91,8 @@ class MaaImporterTest {
         val r = importFlat()
         assertEquals(1, r.unsupported)
         val report = r.modes.single().graph.report
-        // HSV (method 40) ColorMatch is not supported; only RGB is.
-        assertTrue(report.any { it.startsWith("UNSUPPORTED [ErrorDialog]") && it.contains("ColorMatch method 40") })
+        // HSV_FULL (method 66) ColorMatch is not supported; RGB (4), HSV (40) and GRAY (6) are.
+        assertTrue(report.any { it.startsWith("UNSUPPORTED [ErrorDialog]") && it.contains("ColorMatch method 66") })
         assertTrue(report.any { it.contains("post_delay") })
     }
 
