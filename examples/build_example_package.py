@@ -52,8 +52,8 @@ def png(width: int, height: int, fill: tuple[int, int, int], mark: tuple[int, in
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
 
 
-# MaaFramework-style pipeline (v1 flat style, pixel coordinates at 1280x720). It deliberately
-# includes one unsupported node (ColorMatch) so the import report / sandbox shows how that looks.
+# MaaFramework-style pipeline (v1 flat style, pixel coordinates at 1280x720). It includes a
+# ColorMatch node so the import report / sandbox shows how colour conditions look.
 PIPELINE = {
     "DemoStart": {
         "recognition": "TemplateMatch",
@@ -146,7 +146,7 @@ def manifest_for(files: dict[str, bytes]) -> dict:
         "license": "MIT",
         "source": "https://example.org/synthetic-maa-demo",
         "description": "Synthetic MaaFramework-style pipeline: template match, OCR text, swipe, Back key, "
-                       "branching next/interrupt/on_error and one unsupported ColorMatch node.",
+                       "branching next/interrupt/on_error and one ColorMatch node.",
         "capabilities": ["gestures", "screenshot", "layout"],
         "apps": ["com.example.demo"],
         "resolution": [1280, 720],

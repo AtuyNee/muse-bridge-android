@@ -184,6 +184,7 @@ undo in the Preview sandbox.
 | `text_gone` | `text` | no on-screen text matches |
 | `loading_gone` | — | no progress-bar class and no short "loading…/memuat…" text |
 | `frame_stable` | `stable_ms`, `max_diff` | consecutive screenshots differ ≤ `max_diff` for `stable_ms` (needs Android 11+) |
+| `color_match` | `roi` (normalized `[l,t,r,b]`, default whole screen), `ranges` (`[[lr,lg,lb,ur,ug,ub], …]`), `min_fraction` (0..1 of the frame's pixels), `inverse` | at least `max(1, ⌈min_fraction × frame pixels⌉)` pixels in `roi` fall in any range (with `inverse`: fewer than that); evaluated on a downscaled screenshot (needs Android 11+) |
 
 Timing is always condition-based: wait bounds for storyboard transitions are learned from observed
 durations (p90 × 1.5 + 300 ms, clamped to 0.8–30 s, default 5 s). A watchdog escalates instead

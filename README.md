@@ -156,12 +156,13 @@ The app does not request SMS, contacts, location, camera or microphone.
 
 ## Not yet
 
-- Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing.
+- Not verified on a real device. Gesture timing, overlay behaviour and screenshot rate limits need device testing. The first-device checklist is in [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
 - No TLS on the daemon channel (use `adb reverse`, an SSH tunnel or a VPN).
 - **MaaFramework support is an importer plus a basic-node runner subset, not a MaaFramework port.**
   - Supported: TemplateMatch (first template only, on a downscaled screenshot), FeatureMatch approximated as template match, DirectHit, and OCR **only as accessibility text**. There is no on-device OCR, so OCR nodes in games/canvas apps will not match.
+  - ColorMatch is supported for **RGB only** (`method` 4, the default): one or more `lower`/`upper` ranges, `count`, `roi` and `inverse`. Limits: HSV/grey methods are reported unsupported; pixels are counted on a downscaled screenshot (360 px wide in auto runs), so thin or anti-aliased coloured details can blur out of range; `count` is scaled by area from the package resolution; `connected` is approximated by the total count (WARN); Click/LongPress on the node's own box taps the centre of the `roi`, not the matched pixels (WARN); it needs screenshots (Android 11+); shadow mode does not list colour-only steps yet. Malformed definitions import as *ask user* steps with the reason in the report.
   - Supported actions: Click, LongPress, Swipe with a fixed end, Back/Home keys, InputText, StartApp, StopTask, DoNothing.
-  - Not supported: ColorMatch, neural-network recognisers, Custom recognisers/actions, StopApp (needs root), other key codes, MultiSwipe and many tuning fields. These are imported as clearly marked *ask user* steps and listed in the import report, never silently dropped.
+  - Not supported: ColorMatch with HSV/grey `method`, neural-network recognisers, Custom recognisers/actions, StopApp (needs root), other key codes, MultiSwipe and many tuning fields. These are imported as clearly marked *ask user* steps and listed in the import report, never silently dropped.
   - Real MaaEnd/MAA resource packs depend on custom code and will import with many unsupported steps. None have been tested on a device yet.
 - On Android 8–10 (no screenshots) keyframe steps cannot be recognised live, and "frame stable" waits fall back to "no loading indicator".
 - The auto runner is new and unverified on devices. It acts only in allowlisted apps, stops on pause, the kill switch, max steps or the watchdog, and escalates instead of guessing.

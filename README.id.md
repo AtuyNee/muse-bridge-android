@@ -156,12 +156,13 @@ Aplikasi tidak meminta izin SMS, kontak, lokasi, kamera, atau mikrofon.
 
 ## Belum ada
 
-- Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat.
+- Belum diverifikasi di perangkat nyata. Waktu gestur, perilaku overlay, dan batas laju tangkapan layar perlu diuji di perangkat. Daftar uji perangkat pertama (berbahasa Inggris) ada di [docs/DEVICE-TESTING.md](docs/DEVICE-TESTING.md).
 - Belum ada TLS di kanal daemon (gunakan `adb reverse`, tunnel SSH, atau VPN).
 - **Dukungan MaaFramework berupa importer plus subset runner untuk node dasar, bukan port MaaFramework.**
   - Yang didukung: TemplateMatch (hanya template pertama, di tangkapan layar yang diperkecil), FeatureMatch (didekati sebagai template match), DirectHit, dan OCR **hanya sebagai teks aksesibilitas**. Tidak ada OCR di perangkat, jadi node OCR di game/aplikasi canvas tidak akan cocok.
+  - ColorMatch didukung **hanya untuk RGB** (`method` 4, bawaan): satu atau beberapa rentang `lower`/`upper`, `count`, `roi`, dan `inverse`. Batasannya: metode HSV/abu-abu dilaporkan tidak didukung; piksel dihitung di tangkapan layar yang diperkecil (lebar 360 px saat run otomatis), jadi detail berwarna yang tipis atau anti-aliased bisa kabur keluar rentang; `count` diskalakan menurut luas dari resolusi paket; `connected` didekati dengan jumlah total piksel (WARN); Click/LongPress pada kotak node itu sendiri mengetuk tengah `roi`, bukan piksel yang cocok (WARN); butuh tangkapan layar (Android 11+); shadow mode belum menampilkan langkah yang hanya berupa warna. Definisi yang rusak diimpor sebagai langkah *tanya pengguna* dengan alasannya di laporan.
   - Aksi yang didukung: Click, LongPress, Swipe dengan titik akhir tetap, tombol Back/Home, InputText, StartApp, StopTask, DoNothing.
-  - Yang tidak didukung: ColorMatch, pengenal neural network, pengenal/aksi Custom, StopApp (butuh root), kode tombol lain, MultiSwipe, dan banyak field penyetelan. Node-node ini diimpor sebagai langkah *tanya pengguna* yang ditandai jelas dan dicantumkan di laporan impor, tidak pernah dibuang diam-diam.
+  - Yang tidak didukung: ColorMatch dengan `method` HSV/abu-abu, pengenal neural network, pengenal/aksi Custom, StopApp (butuh root), kode tombol lain, MultiSwipe, dan banyak field penyetelan. Node-node ini diimpor sebagai langkah *tanya pengguna* yang ditandai jelas dan dicantumkan di laporan impor, tidak pernah dibuang diam-diam.
   - Paket resource MaaEnd/MAA yang nyata bergantung pada kode kustom dan akan terimpor dengan banyak langkah unsupported. Belum ada yang diuji di perangkat.
 - Di Android 8–10 (tanpa tangkapan layar), langkah keyframe tidak bisa dikenali saat run langsung, dan penantian "frame stable" diganti dengan "tidak ada indikator loading".
 - Runner otomatis masih baru dan belum diverifikasi di perangkat. Runner hanya beraksi di aplikasi yang ada di allowlist; ia berhenti saat jeda, kill switch, batas langkah, atau watchdog, dan melakukan eskalasi alih-alih menebak.

@@ -102,7 +102,7 @@ class AutoRunner(
         if (executed >= maxSteps) return finish("max_steps", "stopped after $maxSteps steps")
         val steps = candidates.mapNotNull { graph.step(it) }
         val tpl = steps.mapNotNull { s -> templates[s.id]?.let { s.id to it } }.toMap()
-        val needFrame = tpl.isNotEmpty() || steps.any { s -> s.pre.any { it is WaitCondition.FrameStable } }
+        val needFrame = tpl.isNotEmpty() || steps.any { s -> WaitCondition.needsFrame(s.pre) }
         panel.hiddenWhile { done ->
             observer.observe(needFrame, tpl) { obs, snap ->
                 done()

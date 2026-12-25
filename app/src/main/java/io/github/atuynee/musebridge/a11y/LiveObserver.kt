@@ -57,7 +57,8 @@ class LiveObserver(
                 classNames = classes,
                 keyframeScores = matches.mapValues { it.value.score },
                 frameDiff = diff,
-                knownState = known
+                knownState = known,
+                frame = raster
             )
             cb(obs, LiveSnapshot(texts, matches, bmp, null))
         }

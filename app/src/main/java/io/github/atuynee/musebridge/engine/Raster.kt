@@ -55,6 +55,23 @@ class Raster(val width: Int, val height: Int, val argb: IntArray) {
         return Raster(nw, nh, out)
     }
 
+    /** Number of pixels inside the normalized [roi] whose colour falls in any of [ranges]. */
+    fun countInRanges(roi: NRect, ranges: List<ColorRange>): Int {
+        val r = roi.clamped()
+        // Small epsilons keep exact pixel edges (e.g. 640/1280 of a 360-wide frame) from
+        // gaining or losing a column through floating-point rounding.
+        val x0 = (r.left * width + 1e-6).toInt().coerceIn(0, width - 1)
+        val y0 = (r.top * height + 1e-6).toInt().coerceIn(0, height - 1)
+        val x1 = Math.ceil(r.right * width - 1e-6).toInt().coerceIn(x0 + 1, width)
+        val y1 = Math.ceil(r.bottom * height - 1e-6).toInt().coerceIn(y0 + 1, height)
+        var n = 0
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val p = argb[y * width + x]
+            if (ranges.any { it.contains(p) }) n++
+        }
+        return n
+    }
+
     fun scaledToWidth(w: Int): Raster =
         if (width <= w) this else scaled(w, maxOf(1, Math.round(height.toDouble() * w / width).toInt()))
 

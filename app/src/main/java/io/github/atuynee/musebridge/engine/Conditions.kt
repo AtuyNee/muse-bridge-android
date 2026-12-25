@@ -49,14 +49,52 @@ sealed class WaitCondition {
         override fun describe() = "frame stable for ${stableMs}ms"
     }
 
+    /**
+     * MaaFramework-style ColorMatch: at least `max(1, ceil(minFraction × frame pixels))` pixels
+     * inside [roi] fall in any of [ranges] (inclusive RGB bounds). [minFraction] is the pixel count
+     * relative to the whole frame, so it does not depend on the screenshot's resolution.
+     * With [inverse] the condition holds when that many pixels are *not* found.
+     */
+    data class ColorMatch(
+        val roi: NRect,
+        val ranges: List<ColorRange>,
+        val minFraction: Double,
+        val inverse: Boolean = false
+    ) : WaitCondition() {
+        override val wire = "color_match"
+        override fun body() = mapOf(
+            "roi" to roi.toJson(),
+            "ranges" to ranges.map { it.toJson() },
+            "min_fraction" to minFraction,
+            "inverse" to inverse
+        )
+        override fun describe() = "${ranges.size} colour range(s) ${if (inverse) "absent" else "present"} in roi " +
+            "(≥ %.4f%% of frame)".format(minFraction * 100)
+
+        /** Pixels needed on a frame of [w] × [h]; never less than one. */
+        fun required(w: Int, h: Int): Int = maxOf(1, Math.ceil(minFraction * w * h - 1e-9).toInt())
+
+        /** Null when there is no frame (e.g. Android 8–10): the condition cannot be observed. */
+        fun evaluate(frame: Raster?): Boolean? {
+            val f = frame ?: return null
+            val found = f.countInRanges(roi, ranges) >= required(f.width, f.height)
+            return found != inverse
+        }
+    }
+
     companion object {
         /**
          * Devices without screenshots (Android 8–10) can never observe "frame stable"; waiting on
          * it would always time out. There, "no loading indicator" (accessibility only) stands in.
-         * Keyframe conditions are kept: without a frame they stay unmet, so nothing acts blind.
+         * Keyframe and colour conditions are kept: without a frame they stay unmet, so nothing
+         * acts blind.
          */
         fun withoutFrames(conditions: List<WaitCondition>): List<WaitCondition> =
             conditions.map { if (it is FrameStable) LoadingGone else it }.distinct()
+
+        /** True when evaluating [conditions] needs a screenshot in the [Observation]. */
+        fun needsFrame(conditions: List<WaitCondition>): Boolean =
+            conditions.any { it is FrameStable || it is ColorMatch }
 
         fun fromJson(o: JObj): WaitCondition = when (val c = o.str("cond")) {
             "keyframe_visible" -> KeyframeVisible(o.str("step"), o.num("min_score", 0.65))
@@ -65,7 +103,43 @@ sealed class WaitCondition {
             "text_gone" -> TextGone(o.str("text"))
             "loading_gone" -> LoadingGone
             "frame_stable" -> FrameStable(o.long("stable_ms", 600), o.num("max_diff", 0.02))
+            "color_match" -> ColorMatch(
+                NRect.fromJson(o["roi"]) ?: NRect.FULL,
+                o.list("ranges").map { ColorRange.fromJson(it) }.also {
+                    require(it.isNotEmpty()) { "color_match needs at least one range" }
+                },
+                o.num("min_fraction", 0.0).also { require(it in 0.0..1.0) { "min_fraction must be within 0..1" } },
+                o["inverse"] == true
+            )
             else -> throw IllegalArgumentException("unknown condition '$c'")
+        }
+    }
+}
+
+/** Inclusive RGB bounds, each channel 0..255 with lower ≤ upper. */
+data class ColorRange(val lower: List<Int>, val upper: List<Int>) {
+    init {
+        require(lower.size == 3 && upper.size == 3) { "colour range needs 3 lower and 3 upper values" }
+        require((lower + upper).all { it in 0..255 }) { "colour values must be within 0..255" }
+        require((0..2).all { lower[it] <= upper[it] }) { "colour range lower must not exceed upper" }
+    }
+
+    fun contains(argb: Int): Boolean {
+        val r = (argb shr 16) and 0xFF
+        val g = (argb shr 8) and 0xFF
+        val b = argb and 0xFF
+        return r in lower[0]..upper[0] && g in lower[1]..upper[1] && b in lower[2]..upper[2]
+    }
+
+    fun toJson(): List<Int> = lower + upper
+
+    companion object {
+        /** `[lr, lg, lb, ur, ug, ub]`. */
+        fun fromJson(any: Any?): ColorRange {
+            val l = (any as? List<*>)?.map { (it as? Number)?.toInt() ?: throw IllegalArgumentException("colour range must be numbers") }
+                ?: throw IllegalArgumentException("colour range must be an array")
+            require(l.size == 6) { "colour range needs 6 values" }
+            return ColorRange(l.subList(0, 3), l.subList(3, 6))
         }
     }
 }
@@ -73,6 +147,7 @@ sealed class WaitCondition {
 /**
  * One look at the screen. [frameDiff] is the difference to the previous frame (null when no
  * screenshot was taken); [knownState] is false when nothing recognizable is on screen.
+ * [frame] is the (downscaled) screenshot itself, used by colour conditions; null without one.
  */
 data class Observation(
     val timeMs: Long,
@@ -80,7 +155,8 @@ data class Observation(
     val classNames: List<String> = emptyList(),
     val keyframeScores: Map<String, Double> = emptyMap(),
     val frameDiff: Double? = null,
-    val knownState: Boolean = true
+    val knownState: Boolean = true,
+    val frame: Raster? = null
 )
 
 object LoadingDetector {
@@ -108,6 +184,7 @@ class ConditionTracker(
         is WaitCondition.TextVisible -> o.texts.any { SimilarityEngine.textSimilarity(c.text, it) >= SimilarityEngine.TEXT_MATCH }
         is WaitCondition.TextGone -> o.texts.none { SimilarityEngine.textSimilarity(c.text, it) >= SimilarityEngine.TEXT_MATCH }
         is WaitCondition.LoadingGone -> !LoadingDetector.isLoading(o)
+        is WaitCondition.ColorMatch -> c.evaluate(o.frame)
         is WaitCondition.FrameStable -> {
             val d = o.frameDiff
             if (d == null) {

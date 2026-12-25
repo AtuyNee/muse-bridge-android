@@ -106,8 +106,9 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 | `FeatureMatch` | same as TemplateMatch | approximation, reported as WARN |
 | `OCR` with `expected` | text condition on the **accessibility tree** | no on-device OCR: only works where the app exposes text (not games/canvas) |
 | `OCR` without `expected` | always recognised | WARN |
+| `ColorMatch` (`method` 4 = RGB, default) | colour condition on the screenshot: `lower`/`upper` (one `[r,g,b]` pair or lists of pairs; a pixel in any range counts), `count` (default 1), `roi` | `count` is scaled by area from the package resolution; counted on a downscaled frame; `connected: true` approximated by the total count (WARN); Click on the own box taps the `roi` centre (WARN); HSV/grey methods and malformed bounds/count are UNSUPPORTED; needs Android 11+ |
 | `DirectHit` | always recognised | |
-| `inverse: true` | "keyframe/text gone" condition | |
+| `inverse: true` | "keyframe/text/colour gone" condition | |
 | `Click` (self / fixed `target`) | tap centre / tap point | `target` naming another node uses this node's box (WARN) |
 | `LongPress` | hold, `duration` | |
 | `Swipe` with fixed `begin`/`end` | swipe, `duration` | `begin` from the recognition box is allowed; `end` must be fixed |
@@ -123,7 +124,7 @@ Each entry becomes one storyboard (mode). Nodes reachable from the entry via `ne
 
 ### What is not supported (reported, never silently skipped)
 
-`ColorMatch`, `NeuralNetworkClassify`, `NeuralNetworkDetect`, `Custom` recognition, `Custom` and
+`ColorMatch` with `method` other than 4 (HSV, grey), `NeuralNetworkClassify`, `NeuralNetworkDetect`, `Custom` recognition, `Custom` and
 `StopApp` actions (no root), key codes other than 3/4, Swipe without a fixed end, `MultiSwipe`,
 template `green_mask`/`method`/`order_by`/`index`, `rate_limit`, `timeout`, `focus` and other
 fields not listed above. The last group of fields is ignored, and not every ignored field gets a

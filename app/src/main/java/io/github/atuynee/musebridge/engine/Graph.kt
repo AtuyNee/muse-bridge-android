@@ -44,7 +44,7 @@ data class Step(
     val createdAtMs: Long = 0,
     /** Optional search area (normalized): the keyframe may be found anywhere inside it (imported packages). */
     val roi: NRect? = null,
-    /** Free note shown in the sandbox, e.g. "UNSUPPORTED: ColorMatch" for imported nodes. */
+    /** Free note shown in the sandbox, e.g. "UNSUPPORTED: recognition Custom" for imported nodes. */
     val note: String? = null
 ) {
     val region: NRect get() = Polygon.bounds(polygon)
@@ -311,6 +311,9 @@ object GraphPatcher {
                         pre = pre.filterNot { it is WaitCondition.KeyframeVisible || it is WaitCondition.KeyframeGone }
                         post = post.filterNot { it is WaitCondition.KeyframeVisible || it is WaitCondition.KeyframeGone }
                     }
+                    // Colour conditions (imported ColorMatch) are the step's recognition; keep them
+                    // so a changed instruction never acts without it.
+                    if (op.value != Instruction.NEVER_TAP) pre = s.pre.filterIsInstance<WaitCondition.ColorMatch>() + pre
                     steps[i] = s.copy(instruction = op.value, pre = pre, post = post)
                 }
                 is PatchOp.SetText -> {

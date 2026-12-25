@@ -44,11 +44,13 @@ class ExamplePackageTest {
         val g = result.modes[0].graph
         assertEquals(7, g.steps.size)
         assertEquals(0, result.errors)
-        // exactly the deliberate ColorMatch node is unsupported, and it is visible, not skipped
-        assertEquals(1, result.unsupported)
-        val unsupported = g.steps.filter { it.note?.startsWith("UNSUPPORTED") == true }
-        assertEquals(listOf("DemoAlreadyDone"), unsupported.map { it.name })
-        assertEquals(Instruction.ASK_USER, unsupported[0].instruction)
+        // the RGB ColorMatch node (once the deliberate unsupported example) now imports as a colour wait
+        assertEquals(0, result.unsupported)
+        assertTrue(g.steps.none { it.note?.startsWith("UNSUPPORTED") == true })
+        val color = g.steps.single { it.name == "DemoAlreadyDone" }
+        assertEquals(Instruction.WAIT_APPEAR, color.instruction)
+        val cond = color.pre.single() as WaitCondition.ColorMatch
+        assertEquals(listOf(ColorRange(listOf(0, 120, 0), listOf(80, 255, 80))), cond.ranges)
         // branching survives: two next edges from the start, plus on_error and interrupt
         val start = g.steps[0]
         assertEquals(2, g.successors(start.id).size)

@@ -224,6 +224,58 @@ object MaaImporter {
         return Target.Fixed(offset(r, param(def, "action", "target_offset"), res))
     }
 
+    /** `[r,g,b]` or `[[r,g,b], …]` → list of triples; null when the shape is anything else. */
+    private fun colorBounds(v: Any?): List<List<Int>>? {
+        fun triple(x: Any?): List<Int>? {
+            val l = x as? List<*> ?: return null
+            if (l.size != 3 || l.any { it !is Number }) return null
+            return l.map { (it as Number).toInt() }
+        }
+        val l = v as? List<*> ?: return null
+        if (l.isEmpty()) return null
+        if (l.all { it is Number }) return triple(l)?.let { listOf(it) }
+        return l.map { triple(it) ?: return null }
+    }
+
+    /**
+     * MaaFramework ColorMatch → [WaitCondition.ColorMatch]. Only `method` 4 (RGB, the default) is
+     * supported; `lower`/`upper` pair up into ranges (a pixel in any range counts); `count` pixels
+     * at the reference resolution become a fraction of the frame. Returns the condition, or null
+     * and the reason the definition cannot be imported.
+     */
+    private fun colorMatch(
+        def: JObj, name: String, area: NRect, res: Pair<Int, Int>, inverse: Boolean, notes: MutableList<ImportNote>
+    ): Pair<WaitCondition.ColorMatch?, String?> {
+        val method = param(def, "recognition", "method")
+        if (method != null && (method as? Number)?.toDouble() != 4.0) {
+            return null to "ColorMatch method $method (only 4 = RGB is supported)"
+        }
+        val lower = colorBounds(param(def, "recognition", "lower"))
+            ?: return null to "ColorMatch lower must be [r,g,b] or a list of [r,g,b]"
+        val upper = colorBounds(param(def, "recognition", "upper"))
+            ?: return null to "ColorMatch upper must be [r,g,b] or a list of [r,g,b]"
+        if (lower.size != upper.size) return null to "ColorMatch has ${lower.size} lower but ${upper.size} upper bound(s)"
+        val ranges = try {
+            lower.indices.map { ColorRange(lower[it], upper[it]) }
+        } catch (e: IllegalArgumentException) {
+            return null to "ColorMatch range: ${e.message}"
+        }
+        val countRaw = param(def, "recognition", "count")
+        val count = if (countRaw == null) 1.0 else (countRaw as? Number)?.toDouble()
+            ?: return null to "ColorMatch count must be a number"
+        if (count < 1) return null to "ColorMatch count must be at least 1"
+        val refPixels = res.first.toDouble() * res.second
+        if (count > refPixels) return null to "ColorMatch count exceeds the reference resolution"
+        val roiPixels = maxOf(1.0, area.width * res.first) * maxOf(1.0, area.height * res.second)
+        if (count > roiPixels + 1e-6) {
+            notes.add(ImportNote(ReportLevel.WARN, name, "ColorMatch count is larger than the roi; it can never match"))
+        }
+        if (param(def, "recognition", "connected") == true) {
+            notes.add(ImportNote(ReportLevel.WARN, name, "ColorMatch connected: true approximated by the total pixel count (looser)"))
+        }
+        return WaitCondition.ColorMatch(area, ranges, count / refPixels, inverse) to null
+    }
+
     private fun convert(
         name: String, def: JObj, id: String, res: Pair<Int, Int>,
         templateSize: (String) -> Pair<Int, Int>?, notes: MutableList<ImportNote>, nowMs: Long
@@ -274,6 +326,15 @@ object MaaImporter {
                     notes.add(ImportNote(ReportLevel.INFO, name, "OCR mapped to accessibility text (works only where the app exposes text; no on-device OCR)"))
                 }
             }
+            "ColorMatch" -> {
+                val (cond, problem) = colorMatch(def, name, area, res, inverse, notes)
+                if (cond == null) {
+                    problems.add(problem ?: "ColorMatch definition")
+                } else {
+                    pre.add(cond)
+                    notes.add(ImportNote(ReportLevel.INFO, name, "ColorMatch checked on a downscaled screenshot (needs Android 11+)"))
+                }
+            }
             "DirectHit" -> if (inverse) problems.add("inverse DirectHit never matches")
             else -> problems.add("recognition $rec")
         }
@@ -285,12 +346,19 @@ object MaaImporter {
             is Target.Fixed -> t.r.centerX to t.r.centerY
             Target.Self -> null
         }
+        // MaaFramework acts on the box of the matched pixels; Muse Bridge only knows the roi.
+        fun colorSelf(t: Target, what: String) {
+            if (rec == "ColorMatch" && t == Target.Self && pre.isNotEmpty()) {
+                notes.add(ImportNote(ReportLevel.WARN, name, "ColorMatch $what uses the roi centre (whole screen without roi), not the matched pixels"))
+            }
+        }
         when (act) {
             "DoNothing" -> instruction = Instruction.WAIT_APPEAR
             "Click" -> {
                 instruction = Instruction.TAP_CENTER
                 val t = target(param(def, "action", "target"), def, name, res, notes, "click target")
                 point(t)?.let { gesture = Action.Tap(it.first, it.second) }
+                colorSelf(t, "click")
                 if (t == Target.Self && param(def, "action", "target_offset") != null) {
                     notes.add(ImportNote(ReportLevel.WARN, name, "target_offset on the recognition box is ignored"))
                 }
@@ -298,13 +366,15 @@ object MaaImporter {
             "LongPress" -> {
                 instruction = Instruction.HOLD
                 val t = target(param(def, "action", "target"), def, name, res, notes, "long-press target")
+                colorSelf(t, "long press")
                 val p = point(t) ?: (Polygon.bounds(polygon).centerX to Polygon.bounds(polygon).centerY)
                 gesture = Action.Hold(p.first, p.second, ((param(def, "action", "duration") as? Number)?.toLong() ?: 1000L).coerceIn(1, 10_000))
             }
             "Swipe" -> {
                 instruction = Instruction.SWIPE
-                val b = point(target(param(def, "action", "begin"), def, name, res, notes, "swipe begin"))
-                    ?: (Polygon.bounds(polygon).centerX to Polygon.bounds(polygon).centerY)
+                val bt = target(param(def, "action", "begin"), def, name, res, notes, "swipe begin")
+                colorSelf(bt, "swipe begin")
+                val b = point(bt) ?: (Polygon.bounds(polygon).centerX to Polygon.bounds(polygon).centerY)
                 val e = point(target(param(def, "action", "end"), def, name, res, notes, "swipe end"))
                 if (e == null) problems.add("swipe without a fixed end point") else {
                     gesture = Action.Swipe(b.first, b.second, e.first, e.second,

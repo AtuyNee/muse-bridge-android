@@ -215,7 +215,8 @@ class StepByStep(
         val s = step
         val tpl = templates[s.id]
         panel.hiddenWhile { done ->
-            observer.observe(tpl != null, if (tpl != null) mapOf(s.id to tpl) else emptyMap()) { obs, snap ->
+            val needFrame = tpl != null || io.github.atuynee.musebridge.engine.WaitCondition.needsFrame(s.pre)
+            observer.observe(needFrame, if (tpl != null) mapOf(s.id to tpl) else emptyMap()) { obs, snap ->
                 done()
                 val m = snap.matches[s.id]
                 lastMatch = m

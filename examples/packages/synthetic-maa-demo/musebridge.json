@@ -7,7 +7,7 @@
   "author": "example-org",
   "license": "MIT",
   "source": "https://example.org/synthetic-maa-demo",
-  "description": "Synthetic MaaFramework-style pipeline: template match, OCR text, swipe, Back key, branching next/interrupt/on_error and one unsupported ColorMatch node.",
+  "description": "Synthetic MaaFramework-style pipeline: template match, OCR text, swipe, Back key, branching next/interrupt/on_error and one ColorMatch node.",
   "capabilities": [
     "gestures",
     "screenshot",

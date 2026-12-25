@@ -120,7 +120,7 @@ class GestureExecutor(private val svc: MuseAccessibilityService) {
         if (cond is WaitCondition.KeyframeVisible || cond is WaitCondition.KeyframeGone) {
             return cb(false, "keyframe conditions are evaluated in storyboard runs (preview sandbox), not in daemon plans")
         }
-        val needFrame = cond is WaitCondition.FrameStable
+        val needFrame = WaitCondition.needsFrame(listOf(cond))
         if (needFrame && !ScreenGrabber.supported) return cb(false, ScreenGrabber.FALLBACK_MESSAGE)
         val start = System.currentTimeMillis()
         val tracker = ConditionTracker(listOf(cond), start, timeoutMs)
